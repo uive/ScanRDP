@@ -1,0 +1,25 @@
+# ScanRDP —— Windows 客户端 CI 入口
+# 用法：把本文件放到 fork 仓库的 .github/workflows/ 下即可。
+# 原理：复用上游已有的 .github/workflows/flutter-build.yml（其中 build-for-windows-flutter
+#       job 在 windows-2022 runner 上执行 build.py --flutter，产出 rustdesk.exe）。
+# 不要自己精简这条流水线：flutter_rust_bridge 生成的 bridge 文件未提交进仓库，
+# 由 flutter-build.yml 的 generate-bridge job 生成，Windows 构建依赖它。
+
+name: ScanRDP Windows Build
+
+on:
+  workflow_dispatch:            # 网页上点一下即可触发
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+jobs:
+  build:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: ${{ github.ref_name }}
+      # fork 仓库没有官方签名密钥，关掉更新元数据发布
+      publish-update-metadata: false
