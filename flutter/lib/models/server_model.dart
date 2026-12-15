@@ -186,9 +186,17 @@ class ServerModel with ChangeNotifier {
           await timerCallback();
         }
       });
-      Timer.periodic(Duration(milliseconds: 500), (timer) async {
-        await timerCallback();
-      });
+      // ScanRDP 0.1.0: no ID / one-time-password / service-status UI and no
+      // rendezvous registration, so this 500 ms poll only burns ~12 FFI calls
+      // per second and notifies listeners for widgets that no longer exist.
+      const bool scanrdpDisableServerPoll = bool.fromEnvironment(
+          'SCANRDP_DISABLE_SERVER_POLL',
+          defaultValue: true);
+      if (!scanrdpDisableServerPoll) {
+        Timer.periodic(Duration(milliseconds: 500), (timer) async {
+          await timerCallback();
+        });
+      }
     }
 
     // Initial keyboard status is off on iOS; Android syncs it from InputService natively.

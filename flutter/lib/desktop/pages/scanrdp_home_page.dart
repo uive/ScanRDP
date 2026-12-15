@@ -38,6 +38,7 @@ class ScanRdpHomePage extends StatefulWidget {
 class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   List<String> _localIps = [];
   List<_BookEntry> _book = [];
+  Set<String> _pinnedIps = {};
   String _whitelist = _kDefaultWhitelist;
   bool _acceptIncoming = false;
   bool _editingWhitelist = false;
@@ -45,6 +46,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
 
   final TextEditingController _ipController = TextEditingController();
   final TextEditingController _wlController = TextEditingController();
+  // Only the fingerprint row needs to react to typing, not the whole page.
+  final ValueNotifier<String> _currentFingerprint = ValueNotifier<String>('');
   Timer? _refreshTimer;
 
   @override
@@ -54,13 +57,12 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     _reloadBook();
     _reloadWhitelist();
     _reloadAcceptIncoming();
-    // The security card shows the pinned fingerprint for the IP being typed.
-    _ipController.addListener(() {
-      if (mounted) setState(() {});
-    });
-    // NIC changes (Wi-Fi -> Ethernet, VPN) and service state are polled so the
-    // panel never shows a stale address or a stale switch.
-    _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    // Typing only updates a small ValueNotifier, never rebuilds the whole page.
+    _ipController.addListener(_refreshCurrentFingerprint);
+    // NIC changes (Wi-Fi -> Ethernet, VPN) and service state are polled rarely;
+    // mainGetLocalIpv4List enumerates interfaces on the UI isolate, so a 1s/3s
+    // timer here is what made the client stutter. Values are deduped below.
+    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (!mounted) return;
       _reloadLocalIps();
       _reloadAcceptIncoming();
@@ -70,9 +72,18 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _ipController.removeListener(_refreshCurrentFingerprint);
     _ipController.dispose();
     _wlController.dispose();
+    _currentFingerprint.dispose();
     super.dispose();
+  }
+
+  /// One sync FFI call per IP change (not per frame).
+  void _refreshCurrentFingerprint() {
+    final ip = _ipController.text.trim();
+    final fp = _isIpv4(ip) ? bind.mainGetDirectIpFingerprint(ip: ip) : '';
+    if (_currentFingerprint.value != fp) _currentFingerprint.value = fp;
   }
 
   void _reloadLocalIps() {
@@ -103,7 +114,20 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
       final alias = bind.getLocalFlutterOption(k: '$_kAliasPrefix$ip');
       entries.add(_BookEntry(ip, alias));
     }
-    if (mounted) setState(() => _book = entries);
+    // Cache every pinned fingerprint once, when the book changes. Building the
+    // rows must never cross the FFI boundary.
+    final pinned = <String>{};
+    for (final e in entries) {
+      if (bind.mainGetDirectIpFingerprint(ip: e.ip).isNotEmpty) {
+        pinned.add(e.ip);
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _book = entries;
+        _pinnedIps = pinned;
+      });
+    }
   }
 
   void _reloadWhitelist() {
@@ -285,7 +309,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     );
   }
 
-  Widget _card({required Widget child}) => Container(
+  Widget _card({required Widget child}) => RepaintBoundary(
+        child: Container(
         padding: const EdgeInsets.fromLTRB(16, 15, 16, 16),
         decoration: BoxDecoration(
           color: Colors.white,
@@ -296,7 +321,7 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
           ],
         ),
         child: child,
-      );
+      ));
 
   Widget _cardTitle(String text, {String? badge}) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -448,10 +473,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   }
 
   Widget _buildSecurityCard() {
-    // Show the pinned fingerprint for the IP currently in the connect bar, so
-    // a returning peer can be compared with what the other side shows.
-    final ip = _ipController.text.trim();
-    final fp = _isIpv4(ip) ? bind.mainGetDirectIpFingerprint(ip: ip) : '';
+    // Only the fingerprint row listens to the cached ValueNotifier, so typing
+    // never rebuilds the cards or crosses the FFI boundary per frame.
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -459,8 +482,11 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
           _cardTitle('连接安全'),
           const SizedBox(height: 6),
           _secRow(Icons.lock_outline, '传输加密', '已加密 · TOFU'),
-          _secRow(Icons.shield_outlined, '身份指纹',
-              fp.isEmpty ? '首次连接时确认' : fp, mono: fp.isNotEmpty),
+          ValueListenableBuilder<String>(
+            valueListenable: _currentFingerprint,
+            builder: (_, fp, __) => _secRow(Icons.shield_outlined, '身份指纹',
+                fp.isEmpty ? '首次连接时确认' : fp, mono: fp.isNotEmpty),
+          ),
           _buildWhitelistRow(),
         ],
       ),
@@ -614,8 +640,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   }
 
   Widget _bookRow(_BookEntry e) {
-    final pinned = bind.mainGetDirectIpFingerprint(ip: e.ip).isNotEmpty;
-    return InkWell(
+    final pinned = _pinnedIps.contains(e.ip);
+    return RepaintBoundary(child: InkWell(
       onTap: () => _connectTo(e.ip),
       borderRadius: BorderRadius.circular(6),
       child: Container(
@@ -662,7 +688,7 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
           const Icon(Icons.arrow_forward, size: 15, color: _kBlue),
         ]),
       ),
-    );
+    ));
   }
 
   Widget _buildStatusBar() {

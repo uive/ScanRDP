@@ -58,16 +58,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final isIncomingOnly = bind.isIncomingOnly();
-    return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
-    ));
+    // ScanRDP 0.1.0: no native "your desktop" ID / one-time-password left
+    // pane. The direct-IP home page is the whole window content.
+    return buildRightPane(context);
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -716,7 +709,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
-    _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
+    // ScanRDP 0.1.0: the stock 1s ID/password/error poll rebuilt the entire
+    // subtree each second and fetched the RustDesk ID over FFI. Neither the ID
+    // panel nor the service-status widgets exist in this build, so it is
+    // disabled; the code is kept behind a dart-define for upstream merges.
+    const bool scanrdpDisableIdPoll =
+        bool.fromEnvironment('SCANRDP_DISABLE_ID_POLL', defaultValue: true);
+    if (!scanrdpDisableIdPoll) {
+      _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();
       if (systemError != error) {
@@ -764,7 +764,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           setState(() {});
         }
       }
-    });
+      });
+    }
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
     rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
 
