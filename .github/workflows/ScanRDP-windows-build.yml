@@ -7,6 +7,13 @@
 
 name: ScanRDP Windows Build
 
+# flutter-build.yml 内的 generate-sbom / publish-signed-update-metadata 需要
+# contents: write；调用方不显式授权时 GitHub 默认只给 contents: read，
+# 整条 reusable workflow 会以 startup_failure 直接失败（0 jobs）。
+permissions:
+  contents: write
+  actions: write
+
 on:
   workflow_dispatch:            # 网页上点一下即可触发
   push:
