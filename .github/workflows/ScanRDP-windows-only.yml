@@ -30,9 +30,29 @@ jobs:
   build:
     runs-on: windows-2022
     steps:
-      - name: Fix missing unzip on Windows runner
+      # The runner's Git Bash has no unzip.exe; flutter-action's setup.sh calls
+      # `unzip -q -o <zip> -d <dir>`. Windows ships bsdtar, which reads zip, so
+      # provide a tiny compatible shim early in PATH.
+      - name: Provide unzip shim for flutter-action
         shell: bash
-        run: echo "C:/Program Files/Git/usr/bin" >> "$GITHUB_PATH"
+        run: |
+          mkdir -p "$RUNNER_TEMP/scanrdp-bin"
+          cat > "$RUNNER_TEMP/scanrdp-bin/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          set -e
+          zip=""; dest="."
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -q|-o) shift ;;
+              -d) dest="$2"; shift 2 ;;
+              *) zip="$1"; shift ;;
+            esac
+          done
+          mkdir -p "$dest"
+          tar -xf "$zip" -C "$dest"
+          EOF
+          chmod +x "$RUNNER_TEMP/scanrdp-bin/unzip"
+          echo "$RUNNER_TEMP/scanrdp-bin" >> "$GITHUB_PATH"
 
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
