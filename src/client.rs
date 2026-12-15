@@ -436,34 +436,13 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
-        // to-do: remember the port for each peer, so that we can retry easier
+        // ScanRDP: a plain IPv4 is the only addressing object. The fixed port
+        // is appended here by the backend and never exposed in the UI.
         if hbb_common::is_ip_str(peer) {
-            return Ok((
-                (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
-        }
-        // Allow connect to {domain}:{port}
-        if hbb_common::is_domain_port_str(peer) {
-            return Ok((
-                (
-                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
+            let addr = check_port(peer, crate::direct_ip::DIRECT_IP_PORT as i32);
+            let mut conn = connect_tcp_local(addr, None, CONNECT_TIMEOUT).await?;
+            let pk = Self::secure_connection_tofu(peer, &mut conn).await?;
+            return Ok(((conn, true, pk, None, "TCP"), (0, "".to_owned()), false));
         }
 
         let other_server = interface.get_lch().read().unwrap().other_server.clone();
@@ -1649,6 +1628,38 @@ impl Client {
         }
         log::debug!("{} punch secure_connection ok", punch_type);
         Ok((conn, direct, pk, kcp, typ))
+    }
+
+    /// ScanRDP: pin the peer's long-term key with TOFU, then run the *existing*
+    /// NaCl handshake unchanged. No rendezvous server, no plaintext fallback.
+    async fn secure_connection_tofu(
+        peer_ip: &str,
+        conn: &mut Stream,
+    ) -> ResultType<Option<Vec<u8>>> {
+        let bytes = match timeout(CONNECT_TIMEOUT, conn.next()).await? {
+            Some(res) => res?,
+            None => bail!("TOFU handshake: {} closed the connection", peer_ip),
+        };
+        let msg = Message::parse_from_bytes(&bytes)?;
+        let di = match msg.union {
+            Some(message::Union::DirectIdentity(di)) => di,
+            _ => bail!("TOFU handshake: {} is not a ScanRDP direct-IP peer", peer_ip),
+        };
+        let pk = &di.sign_pk[..];
+        let first = crate::direct_ip::tofu_check(peer_ip, pk)?;
+        if first {
+            crate::direct_ip::tofu_accept(peer_ip, pk);
+        }
+        // `identity_handshake` signs SignedId with the same long-term key pair,
+        // so that public key doubles as the verification key. Passing it as the
+        // "rs_pk" lets the stock secure_connection verify our self-signed IdPk
+        // and complete X25519 + secretbox key exchange verbatim.
+        let key_b64 = crate::encode64(pk);
+        let res = Self::secure_connection(&di.id, di.signed_id_pk.to_vec(), &key_b64, conn).await?;
+        if res.is_none() {
+            bail!("TOFU handshake: encryption negotiation failed for {}", peer_ip);
+        }
+        Ok(res)
     }
 
     /// Establish secure connection with the server.

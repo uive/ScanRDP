@@ -20,6 +20,6 @@ jobs:
     secrets: inherit
     with:
       upload-artifact: true
-      upload-tag: ${{ github.ref_name }}
+      upload-tag: scanrdp-0.1.0
       # fork 仓库没有官方签名密钥，关掉更新元数据发布
       publish-update-metadata: false

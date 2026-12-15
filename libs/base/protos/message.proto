@@ -1002,6 +1002,15 @@ message PortForwardChannel {
   }
 }
 
+// ScanRDP: self-signed long-term identity sent by the direct-IP listener
+// before the standard NaCl identity handshake. Lets the controller verify
+// the peer without a rendezvous server (TOFU).
+message DirectIdentity {
+  string id = 1;
+  bytes sign_pk = 2;
+  bytes signed_id_pk = 3;
+}
+
 message Message {
   oneof union {
     SignedId signed_id = 3;
@@ -1037,5 +1046,6 @@ message Message {
     PortForwardChannel port_forward_channel = 33;
     // Auto Login: the peer types the password only if it is at its logon or lock screen.
     OSLogin os_login = 34;
+    DirectIdentity direct_identity = 35;
   }
 }

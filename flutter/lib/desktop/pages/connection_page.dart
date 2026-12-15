@@ -134,6 +134,15 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
             // ready && public
             // No need to show the guide if is custom client.
             if (!isIncomingOnly) setupServerWidget(),
+            const Spacer(),
+            // ScanRDP 0.1.0: fork version + upstream baseline.
+            const Padding(
+              padding: EdgeInsets.only(right: 12),
+              child: Text(
+                'Version 0.1.0 基于 RustDesk 1.5.5 构建',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ),
           ],
         );
 
@@ -221,16 +230,7 @@ class _ConnectionPageState extends State<ConnectionPage>
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
-    if (_idController.text.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
-          setState(() {
-            _idController.id = lastRemoteId;
-          });
-        }
-      });
-    }
+    // ScanRDP: no remote-ID history; the address bar only holds plain IPv4.
     Get.put<TextEditingController>(_idEditingController);
     Get.put<IDTextEditingController>(_idController);
     windowManager.addListener(this);
@@ -467,11 +467,11 @@ class _ConnectionPageState extends State<ConnectionPage>
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
-                                  : translate('Enter Remote ID'),
+                                  : '输入被控端 IP',
                               contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 15, vertical: 13)),
                           controller: fieldTextEditingController,
-                          inputFormatters: [IDTextInputFormatter()],
+                          // ScanRDP: IP-only addressing, no ID formatting.
                           onChanged: (v) {
                             _idController.id = v;
                           },

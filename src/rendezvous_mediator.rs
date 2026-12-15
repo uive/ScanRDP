@@ -312,6 +312,7 @@ impl RendezvousMediator {
         log::info!("server restart");
     }
 
+    #[allow(unreachable_code)]
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {
@@ -333,6 +334,13 @@ impl RendezvousMediator {
         tokio::spawn(async move {
             direct_server(server_cloned).await;
         });
+        // ScanRDP 0.1.0: pure LAN direct-IP mode. No rendezvous-server
+        // registration, no LAN broadcast discovery. Only the fixed-port
+        // listener above stays alive; the code below is kept for upstream
+        // mergeability but never reached in this build.
+        loop {
+            sleep(1.).await;
+        }
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1399,13 +1407,8 @@ impl RendezvousMediator {
 }
 
 fn get_direct_port() -> i32 {
-    let mut port = Config::get_option("direct-access-port")
-        .parse::<i32>()
-        .unwrap_or(0);
-    if port <= 0 {
-        port = RENDEZVOUS_PORT + 2;
-    }
-    port
+    // ScanRDP: fixed port, not configurable and never shown in the UI.
+    crate::direct_ip::DIRECT_IP_PORT as i32
 }
 
 async fn direct_server(server: ServerPtr) {
@@ -1425,6 +1428,12 @@ async fn direct_server(server: ServerPtr) {
                         "Direct server listening on: {:?}",
                         listener.as_ref().map(|l| l.local_addr())
                     );
+                    // ScanRDP: auto-open the local firewall for the fixed port,
+                    // scoped to the configured whitelist. Never silent on failure.
+                    let cidr = crate::direct_ip::whitelist();
+                    if let Err(e) = crate::direct_ip::ensure_firewall_rule(&cidr) {
+                        log::error!("Failed to open firewall for {}: {}", cidr, e);
+                    }
                 }
                 Err(err) => {
                     // to-do: pass to ui
@@ -1446,6 +1455,9 @@ async fn direct_server(server: ServerPtr) {
             if disabled || port != get_direct_port() {
                 log::info!("Exit direct access listen");
                 listener = None;
+                if let Err(e) = crate::direct_ip::remove_firewall_rule() {
+                    log::error!("Failed to remove firewall rule: {}", e);
+                }
                 continue;
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
@@ -1456,16 +1468,27 @@ async fn direct_server(server: ServerPtr) {
                     .unwrap_or(Config::get_any_listen_addr(true));
                 let server = server.clone();
                 tokio::spawn(async move {
-                    allow_err!(
-                        crate::server::create_tcp_connection(
-                            server,
-                            hbb_common::Stream::from(stream, local_addr),
-                            addr,
-                            false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
-                        )
-                        .await
-                    );
+                    // ScanRDP: send our self-signed long-term identity first so
+                    // the controller can TOFU-verify it, then run the standard
+                    // NaCl handshake (secure = true). No plaintext direct mode.
+                    let mut st = hbb_common::Stream::from(stream, local_addr);
+                    match crate::direct_ip::direct_identity_message() {
+                        Ok(msg) => match hbb_common::timeout(CONNECT_TIMEOUT, st.send(&msg)).await
+                        {
+                            Ok(Ok(())) => {
+                                allow_err!(crate::server::create_tcp_connection(
+                                    server,
+                                    st,
+                                    addr,
+                                    true,
+                                    ConnectionMeta::default(),
+                                )
+                                .await);
+                            }
+                            _ => log::error!("Failed to send direct identity to {}", addr),
+                        },
+                        Err(e) => log::error!("Failed to build direct identity: {}", e),
+                    }
                 });
             } else {
                 sleep(0.1).await;

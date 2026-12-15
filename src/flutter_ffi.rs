@@ -1182,6 +1182,25 @@ pub fn main_get_lan_peers() -> String {
     serde_json::to_string(&get_lan_peers()).unwrap_or_default()
 }
 
+/// ScanRDP: local IPv4 addresses as a JSON array, physical NICs first.
+pub fn main_get_local_ipv4_list() -> SyncReturn<String> {
+    SyncReturn(serde_json::to_string(&crate::direct_ip::local_ipv4_sorted()).unwrap_or_default())
+}
+
+/// ScanRDP: TOFU fingerprint already pinned for a peer IP; empty on first contact.
+pub fn main_get_direct_ip_fingerprint(ip: String) -> SyncReturn<String> {
+    SyncReturn(crate::direct_ip::tofu_pinned_fingerprint(&ip))
+}
+
+/// ScanRDP: edit the allowed network segment, then rebuild the firewall rule
+/// so the UI whitelist and the OS firewall never drift apart.
+pub fn main_set_direct_ip_whitelist(v: String) -> hbb_common::anyhow::Result<()> {
+    crate::direct_ip::validate_whitelist(&v)?;
+    main_set_option("whitelist".to_owned(), v.clone())?;
+    crate::direct_ip::ensure_firewall_rule(&v)?;
+    Ok(())
+}
+
 pub fn main_get_connect_status() -> String {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
