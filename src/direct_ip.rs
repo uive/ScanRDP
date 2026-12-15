@@ -129,6 +129,55 @@ pub fn tofu_accept(ip: &str, pk: &[u8]) {
     Config::set_option(tofu_option(ip), hex);
 }
 
+/// Config key the UI writes to answer a first-contact confirmation.
+/// `Y` = trust, `N` = refuse. Empty means "still waiting".
+pub fn tofu_pending_key(ip: &str) -> String {
+    format!("{TOFU_PREFIX}pending-{ip}")
+}
+
+/// ScanRDP: ask the main window to show the peer's real fingerprint and wait
+/// for an explicit user decision before pinning it. Returns `true` only on
+/// explicit trust. Never silently accepts, never blocks forever.
+///
+/// The Rust side and Dart side share `Config` through the already-generated
+/// `main_set_option` FFI, so no new bridge function is needed here.
+#[cfg(feature = "flutter")]
+pub async fn wait_tofu_confirmation(ip: &str, pk: &[u8]) -> ResultType<bool> {
+    let key = tofu_pending_key(ip);
+    Config::set_option(key.clone(), String::new());
+    let event = serde_json::json!({
+        "name": "direct_ip_tofu_confirm",
+        "ip": ip,
+        "fingerprint": fingerprint(pk),
+        "key": key,
+    })
+    .to_string();
+    // `None` means no main window is listening; `Some(false)` means the sink
+    // rejected the event. Neither is a state in which we may auto-trust.
+    if !matches!(
+        crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, event),
+        Some(true)
+    ) {
+        bail!("TOFU: no UI available to confirm first contact with {ip}");
+    }
+    // 300 * 0.2s = 60s budget for the user to compare fingerprints.
+    for _ in 0..300 {
+        match Config::get_option(&key).as_str() {
+            "Y" => {
+                Config::set_option(key, String::new());
+                return Ok(true);
+            }
+            "N" => {
+                Config::set_option(key, String::new());
+                return Ok(false);
+            }
+            _ => hbb_common::sleep(0.2).await,
+        }
+    }
+    Config::set_option(key, String::new());
+    bail!("TOFU: first-contact confirmation timed out for {ip}");
+}
+
 /// Fingerprint already pinned for `ip`, if any (for UI display).
 pub fn tofu_pinned_fingerprint(ip: &str) -> String {
     let cur = Config::get_option(&tofu_option(ip));

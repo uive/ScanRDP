@@ -1648,7 +1648,20 @@ impl Client {
         let pk = &di.sign_pk[..];
         let first = crate::direct_ip::tofu_check(peer_ip, pk)?;
         if first {
-            crate::direct_ip::tofu_accept(peer_ip, pk);
+            // ScanRDP: never auto-trust. Show the real fingerprint in the main
+            // window and wait for the user to confirm before pinning it.
+            #[cfg(feature = "flutter")]
+            {
+                if !crate::direct_ip::wait_tofu_confirmation(peer_ip, pk).await? {
+                    bail!("TOFU: user refused first contact with {}", peer_ip);
+                }
+                crate::direct_ip::tofu_accept(peer_ip, pk);
+            }
+            #[cfg(not(feature = "flutter"))]
+            bail!(
+                "TOFU: first-contact confirmation requires the ScanRDP UI ({})",
+                peer_ip
+            );
         }
         // `identity_handshake` signs SignedId with the same long-term key pair,
         // so that public key doubles as the verification key. Passing it as the
