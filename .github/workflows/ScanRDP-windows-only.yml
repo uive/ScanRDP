@@ -49,7 +49,10 @@ jobs:
             esac
           done
           mkdir -p "$dest"
-          tar -xf "$zip" -C "$dest"
+          # Windows bsdtar treats "D:\..." as an rsh host:path; convert first.
+          zip_u=$(cygpath -u "$zip")
+          dest_u=$(cygpath -u "$dest")
+          tar -xf "$zip_u" -C "$dest_u"
           EOF
           chmod +x "$RUNNER_TEMP/scanrdp-bin/unzip"
           echo "$RUNNER_TEMP/scanrdp-bin" >> "$GITHUB_PATH"
