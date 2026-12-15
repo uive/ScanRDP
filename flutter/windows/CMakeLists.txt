@@ -1,10 +1,11 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
-project(rustdesk LANGUAGES CXX)
+project(scanrdp LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "rustdesk")
+# ScanRDP 0.1.0: the process is ScanRDP.exe (was rustdesk.exe).
+set(BINARY_NAME "ScanRDP")
 
 # Explicitly opt into modern CMake behaviors to avoid warnings with recent
 # versions of CMake.

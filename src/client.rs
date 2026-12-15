@@ -4529,8 +4529,8 @@ lazy_static::lazy_static! {
             try_again: true,
         }), (LOGIN_MSG_NO_PASSWORD_ACCESS, LoginErrorMsgBox{
             msgtype: "wait-remote-accept-nook",
-            title: "Prompt",
-            text: "Please wait for the remote side to accept your session request...",
+            title: "提示",
+            text: "正在等待被控端接受连接…",
             link: "",
             try_again: true,
         })]);
@@ -4552,15 +4552,6 @@ pub fn handle_login_error(
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
         lc.write().unwrap().password = Default::default();
         interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
-        true
-    } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
-        let enabled = lc.read().unwrap().get_option("trust-this-device") == "Y";
-        if enabled {
-            lc.write()
-                .unwrap()
-                .set_option("trust-this-device".to_string(), "".to_string());
-        }
-        interface.msgbox("input-2fa", err, "", "");
         true
     } else if LOGIN_ERROR_MAP.contains_key(err) {
         if let Some(msgbox_info) = LOGIN_ERROR_MAP.get(err) {
@@ -4661,6 +4652,15 @@ async fn request_local_switch_sides_uuid(
         }
         _ => false,
     }
+}
+
+/// ScanRDP: a direct-IP session. Such a session never sends a password — the
+/// peer authorizes it on its own (the first accept on its side establishes
+/// trust), so the local password prompt is skipped in favour of a "waiting for
+/// the remote side to accept" prompt. The peer still decides.
+fn scanrdp_direct_ip_session(lc: &Arc<RwLock<LoginConfigHandler>>) -> bool {
+    let id = lc.read().unwrap().id.clone();
+    hbb_common::is_ip_str(&id)
 }
 
 /// Handle hash message sent by peer.
@@ -4774,6 +4774,11 @@ pub async fn handle_hash(
     lc.write().unwrap().password = password.clone();
 
     let request_approval = lc.read().unwrap().skips_saved_password();
+    // ScanRDP: every direct-IP session waits for the peer's own authorization
+    // (first accept establishes trust, later sessions are authorized directly),
+    // so no password is ever sent and the user gets an explicit waiting prompt
+    // instead of a password dialog.
+    let scanrdp_direct = scanrdp_direct_ip_session(&lc);
 
     let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
     let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
@@ -4791,7 +4796,7 @@ pub async fn handle_hash(
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
-        if !request_approval {
+        if !request_approval && !scanrdp_direct {
             interface.msgbox("input-password", "Password Required", "", "");
         }
         Vec::new()
@@ -4802,11 +4807,11 @@ pub async fn handle_hash(
         hasher.finalize()[..].into()
     };
 
-    if request_approval {
+    if request_approval || scanrdp_direct {
         interface.msgbox(
             "wait-remote-accept-nook",
-            "Prompt",
-            "Please wait for the remote side to accept your session request...",
+            "提示",
+            "正在等待被控端接受连接…",
             "",
         );
     }

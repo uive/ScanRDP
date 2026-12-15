@@ -107,9 +107,12 @@ pub fn verify2fa(code: String) -> bool {
 }
 
 pub fn get_2fa(raw: Option<String>) -> Option<TOTP> {
-    TOTPInfo::from_str(&raw.unwrap_or(Config::get_option("2fa")))
-        .map(|x| Some(x))
-        .unwrap_or_default()
+    // ScanRDP 0.1.0: two-factor authentication is removed. Every caller reads
+    // `None` as "no 2FA required", so the server prompt, the client dialog and
+    // the trusted-device TOTP all become unreachable. The option is still read
+    // so a stale value cannot be mistaken for an enabled feature elsewhere.
+    let _ = raw.unwrap_or_else(|| Config::get_option("2fa"));
+    None
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

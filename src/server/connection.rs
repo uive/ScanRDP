@@ -814,6 +814,10 @@ impl Connection<'_> {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.trusted_device = None;
                             conn.require_2fa.take();
+                            // ScanRDP: an explicit accept on a direct-IP session
+                            // establishes trust for this controller, so its later
+                            // sessions need neither a password nor a new prompt.
+                            conn.remember_trusted_direct_ip_peer();
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
                             }
@@ -1511,6 +1515,32 @@ impl Connection<'_> {
         } else {
             true
         }
+    }
+
+    /// ScanRDP: a direct-IP session whose transport identity was verified.
+    /// `self.ip` is the socket peer address (`on_open`), never a self-reported
+    /// value, and the IP whitelist has already been enforced there.
+    fn is_direct_ip_session(&self) -> bool {
+        !self.ip.is_empty()
+            && self.stream.is_secured()
+            && crate::common::is_direct_ip_access(&self.lr.username)
+    }
+
+    /// ScanRDP: called when a human accepts the session in the connection
+    /// manager. Records the controller so later sessions from it need neither a
+    /// password nor a new accept prompt.
+    fn remember_trusted_direct_ip_peer(&self) {
+        if !self.is_direct_ip_session() {
+            return;
+        }
+        crate::direct_ip::trust_peer(&self.ip, &self.lr.my_id, &self.lr.hwid[..]);
+    }
+
+    /// ScanRDP: hit test for the trust recorded by
+    /// [`Self::remember_trusted_direct_ip_peer`].
+    fn is_trusted_direct_ip_peer(&self) -> bool {
+        self.is_direct_ip_session()
+            && crate::direct_ip::is_trusted_peer(&self.ip, &self.lr.my_id, &self.lr.hwid[..])
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
@@ -3184,6 +3214,20 @@ impl Connection<'_> {
             let allow_logon_screen_password =
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
+
+            // ScanRDP: a controller the local user already accepted on a direct-IP
+            // session is authorized directly — no password, no new accept prompt.
+            // Still gated by the IP whitelist (`on_open`), the ID whitelist (above),
+            // a secured transport, and never while 2FA is required.
+            if self.require_2fa.is_none() && self.is_trusted_direct_ip_peer() {
+                self.trusted_device = None;
+                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
+                return true;
+            }
 
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()

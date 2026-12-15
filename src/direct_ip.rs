@@ -15,12 +15,17 @@ use hbb_common::{
 /// Deliberately decoupled from `RENDEZVOUS_PORT`/`RELAY_PORT + 1`.
 pub const DIRECT_IP_PORT: u16 = 929;
 
+
 /// Static address book: comma separated plain IPv4 addresses.
 pub const OPTION_IP_BOOK: &str = "direct-ip-book";
 /// Default whitelist: allow all (a usable starting point; the access switch
 /// stays off by default and TOFU/password still gate every session).
 pub const DEFAULT_WHITELIST: &str = "0.0.0.0/0";
 const TOFU_PREFIX: &str = "direct-ip-tofu-";
+/// ScanRDP: per-controller trust records created by an explicit accept.
+const TRUST_PREFIX: &str = "direct-ip-trust-";
+/// Comma separated index of trusted controller IPs (for listing / revoking).
+pub const OPTION_TRUST_INDEX: &str = "direct-ip-trusted";
 pub const FIREWALL_RULE_NAME: &str = "ScanRDP-Direct-IP";
 
 /// Local IPv4 addresses, physical NICs first (stable sort), virtual/loopback
@@ -195,6 +200,77 @@ pub fn tofu_pinned_fingerprint(ip: &str) -> String {
     }
 }
 
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn trust_option(ip: &str) -> String {
+    format!("{TRUST_PREFIX}{ip}")
+}
+
+/// ScanRDP: record a controller the local user explicitly accepted once.
+/// Only ever called from the connection manager's `Authorize` (a human clicked
+/// accept) on a secured direct-IP session. Keyed by the socket peer IP; the
+/// record also binds the self-reported controller id and, when the controller
+/// sends one, its hardware id, so another machine that later takes the same
+/// address is not trusted silently.
+pub fn trust_peer(ip: &str, peer_id: &str, hwid: &[u8]) {
+    if ip.is_empty() || peer_id.is_empty() {
+        return;
+    }
+    let record = serde_json::json!({
+        "id": peer_id,
+        "hwid": to_hex(hwid),
+    })
+    .to_string();
+    Config::set_option(trust_option(ip), record);
+    let mut index = trusted_peers();
+    if !index.iter().any(|x| x == ip) {
+        index.push(ip.to_owned());
+        Config::set_option(OPTION_TRUST_INDEX, index.join(","));
+    }
+    log::info!("ScanRDP: trusted direct-IP controller {} ({})", ip, peer_id);
+}
+
+/// ScanRDP: hit test for [`trust_peer`]. Requires the same socket peer IP, the
+/// same controller id and, when the record stored one, the same hardware id.
+/// An empty `hwid` never matches a record that has one.
+pub fn is_trusted_peer(ip: &str, peer_id: &str, hwid: &[u8]) -> bool {
+    if ip.is_empty() || peer_id.is_empty() {
+        return false;
+    }
+    let raw = Config::get_option(&trust_option(ip));
+    if raw.is_empty() {
+        return false;
+    }
+    let v: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    if v.get("id").and_then(|x| x.as_str()) != Some(peer_id) {
+        return false;
+    }
+    let stored = v.get("hwid").and_then(|x| x.as_str()).unwrap_or("");
+    stored.is_empty() || stored == to_hex(hwid)
+}
+
+/// ScanRDP: drop the trust recorded for `ip` (revocation entry point).
+pub fn revoke_trust(ip: &str) {
+    Config::set_option(trust_option(ip), String::new());
+    let index: Vec<String> = trusted_peers().into_iter().filter(|x| x != ip).collect();
+    Config::set_option(OPTION_TRUST_INDEX, index.join(","));
+    log::info!("ScanRDP: revoked direct-IP trust for {}", ip);
+}
+
+/// ScanRDP: every controller IP currently trusted (index for listing/revoking).
+pub fn trusted_peers() -> Vec<String> {
+    Config::get_option(OPTION_TRUST_INDEX)
+        .split(',')
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub fn ip_book() -> Vec<String> {
     Config::get_option(OPTION_IP_BOOK)
         .split(',')
@@ -237,14 +313,20 @@ pub fn ensure_firewall_rule(cidr: &str) -> ResultType<()> {
     validate_whitelist(cidr)?;
     // Rebuild rather than accumulate: always drop the old rule first.
     let _ = remove_firewall_rule();
-    // The installer ships a broad "RustDesk Service" program rule; disable it
-    // so the source restriction below actually means something.
-    let _ = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile", "-NonInteractive", "-Command",
-            "Disable-NetFirewallRule -DisplayName 'RustDesk Service' -ErrorAction SilentlyContinue",
-        ])
-        .output();
+    // The installer ships a broad "{app_name} Service" program rule (any source);
+    // disable it so the source restriction below actually means something.
+    // Both the current name and the legacy upstream one are covered, in case an
+    // older build was installed on this machine before.
+    for legacy in ["ScanRDP Service", "RustDesk Service"] {
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile", "-NonInteractive", "-Command",
+                &format!(
+                    "Disable-NetFirewallRule -DisplayName '{legacy}' -ErrorAction SilentlyContinue"
+                ),
+            ])
+            .output();
+    }
     let remote = whitelist_to_ps(cidr);
     let ps = format!(
         "New-NetFirewallRule -DisplayName '{name}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress {remote} -Profile Any -ErrorAction Stop",
