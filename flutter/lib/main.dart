@@ -8,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
-import 'package:flutter_hbb/desktop/widgets/scanrdp_tofu_dialog.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
@@ -555,14 +554,9 @@ Widget _keepScaleBuilder(BuildContext context, Widget? child) {
 }
 
 _registerEventHandler() {
-  if (isDesktop && desktopType == DesktopType.main) {
-    // ScanRDP: first-contact fingerprint confirmation, pushed by the Rust
-    // TOFU handshake on the "main" global event channel.
-    platformFFI.registerEventHandler(
-        'direct_ip_tofu_confirm', 'direct_ip_tofu_confirm', (evt) async {
-      await showDirectIpTofuConfirmDialog(evt);
-    });
-  }
+  // ScanRDP: no first-contact fingerprint confirmation. Control is one-way —
+  // the controller never asks its own user to confirm the controlled side's
+  // fingerprint; authorization is the controlled side's job.
   if (isDesktop && desktopType != DesktopType.main) {
     platformFFI.registerEventHandler('theme', 'theme', (evt) async {
       String? dark = evt['dark'];

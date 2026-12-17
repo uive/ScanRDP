@@ -84,7 +84,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         command_line_arguments.end());
   }
 
-  // ScanRDP 0.1.0: fallback only — the real name comes from
+  // ScanRDP 0.1.0: fallback only - the real name comes from
   // `get_rustdesk_app_name` in librustdesk.dll (config::APP_NAME = "ScanRDP").
   std::wstring app_name = L"ScanRDP";
   FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");
@@ -181,6 +181,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   } else {
     window_title = app_name;
   }
+  // ScanRDP: only the main window closes to the tray. The connection manager
+  // and the install page are their own processes and must still exit when
+  // their window is closed. Must be set before CreateAndShow, which is what
+  // creates the tray icon.
+  window.SetCloseToTray(!is_cm_page && !is_install_page);
   if (!window.CreateAndShow(window_title, origin, size, !is_cm_page)) {
       return EXIT_FAILURE;
   }

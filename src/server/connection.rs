@@ -423,6 +423,9 @@ pub struct Connection<'a> {
     show_remote_cursor: bool,
     // by peer
     ip: String,
+    /// ScanRDP: the session arrived on the fixed direct-IP listener, so the
+    /// controller also sends us its own signed long-term identity.
+    direct_ip: bool,
     // by peer
     disable_keyboard: bool,
     // by peer
@@ -589,6 +592,7 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
+            is_direct_ip,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -665,6 +669,7 @@ impl Connection<'_> {
             follow_remote_window: false,
             multi_ui_session: false,
             ip: "".to_owned(),
+            direct_ip: is_direct_ip,
             disable_audio: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
@@ -726,6 +731,16 @@ impl Connection<'_> {
             // sleep to ensure msg got received.
             sleep(1.).await;
             return (None, None);
+        }
+        // ScanRDP: the session reached us on the fixed direct-IP listener and
+        // passed the identity handshake, so it is a real inbound LAN session.
+        // Recorded here rather than at accept time, so a port scan never shows
+        // up in the recent list.
+        if is_direct_ip {
+            crate::direct_ip::touch_recent(
+                &addr.ip().to_string(),
+                crate::direct_ip::Direction::In,
+            );
         }
         #[cfg(target_os = "android")]
         start_channel(rx_to_cm, tx_from_cm);
@@ -1514,6 +1529,36 @@ impl Connection<'_> {
             false
         } else {
             true
+        }
+    }
+
+    /// ScanRDP: the controller hands us its own signed long-term identity right
+    /// after the NaCl handshake, so this side can show and pin its fingerprint
+    /// (trusted-controllers card, inbound rows of the recent list).
+    ///
+    /// Never refuses the session: the accept prompt and the trust record still
+    /// gate it. A key that differs from the pinned one only means the old trust
+    /// belonged to another identity, so that trust is dropped and the user is
+    /// asked again. A peer that sends no identity at all is simply never pinned.
+    fn handle_direct_identity(&self, di: &base::message_proto::DirectIdentity) {
+        if !self.direct_ip || self.ip.is_empty() {
+            return;
+        }
+        let pk = match crate::direct_ip::verify_direct_identity(di) {
+            Ok(pk) => pk,
+            Err(e) => {
+                log::warn!("ScanRDP: rejected direct identity from {}: {}", self.ip, e);
+                return;
+            }
+        };
+        if let Err(e) = crate::direct_ip::tofu_pin(&self.ip, &pk) {
+            log::warn!(
+                "ScanRDP: {}; dropping stored trust for {} and re-pinning",
+                e,
+                self.ip
+            );
+            crate::direct_ip::revoke_trust(&self.ip);
+            let _ = crate::direct_ip::tofu_replace(&self.ip, &pk);
         }
     }
 
@@ -3061,6 +3106,10 @@ impl Connection<'_> {
     }
 
     async fn on_message(&mut self, msg: Message) -> bool {
+        if let Some(message::Union::DirectIdentity(di)) = &msg.union {
+            self.handle_direct_identity(di);
+            return true;
+        }
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {

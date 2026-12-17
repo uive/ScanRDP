@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 113.652 26" width="113.652" height="26">
+  <defs>
+    <linearGradient id="scanrdpOuter" gradientUnits="userSpaceOnUse" x1="8.5" y1="17" x2="8.5" y2="0">
+      <stop offset="0" stop-color="#0071FF"/>
+      <stop offset="1" stop-color="#00BFE1"/>
+    </linearGradient>
+    <linearGradient id="scanrdpInner" gradientUnits="userSpaceOnUse" x1="8.5" y1="15.3" x2="8.5" y2="1.7">
+      <stop offset="0" stop-color="#F36041"/>
+      <stop offset="1" stop-color="#FF8140"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(13 13) rotate(45) scale(0.82) translate(-8.5 -8.5)">
+    <rect x="0" y="0" width="17" height="17" rx="5" ry="5" fill="url(#scanrdpOuter)"/>
+    <rect x="1.7" y="1.7" width="13.6" height="13.6" rx="3.3" ry="3.3" fill="url(#scanrdpInner)"/>
+  </g>
+  <text x="30" y="19" font-family='"Segoe UI", "Helvetica Neue", Arial, "Noto Sans", sans-serif' font-size="17" font-weight="700" fill="#0071FF">ScanRDP</text>
+</svg>

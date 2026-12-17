@@ -87,6 +87,10 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
             backgroundColor: Theme.of(context).colorScheme.background,
             body: DesktopTab(
               controller: tabController,
+              // ScanRDP 0.1.0: the main window uses TitleBarStyle.hidden, so
+              // the native title text is gone. Show the app name in the
+              // self-drawn tab bar instead.
+              showTitle: true,
             )));
     return isMacOS || kUseCompatibleUiMode
         ? tabWidget

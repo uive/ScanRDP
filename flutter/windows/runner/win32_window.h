@@ -52,6 +52,12 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
+  // ScanRDP: when true, closing this window hides it and leaves the process
+  // running, with a tray icon to bring it back or quit. Only the main window
+  // sets this; the connection manager and the install page must still close
+  // normally.
+  void SetCloseToTray(bool enable);
+
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
@@ -88,6 +94,9 @@ class Win32Window {
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
   bool quit_on_close_ = false;
+
+  // ScanRDP: hide on close and keep the process alive (main window only).
+  bool close_to_tray_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

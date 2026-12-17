@@ -91,6 +91,9 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    /// ScanRDP: the session arrived on the fixed direct-IP listener, so it is
+    /// an inbound LAN session and belongs in the recent list.
+    pub is_direct_ip: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

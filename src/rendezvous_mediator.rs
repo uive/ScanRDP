@@ -1428,12 +1428,17 @@ async fn direct_server(server: ServerPtr) {
                         "Direct server listening on: {:?}",
                         listener.as_ref().map(|l| l.local_addr())
                     );
-                    // ScanRDP: auto-open the local firewall for the fixed port,
-                    // scoped to the configured whitelist. Never silent on failure.
-                    let cidr = crate::direct_ip::whitelist();
-                    if let Err(e) = crate::direct_ip::ensure_firewall_rule(&cidr) {
-                        log::error!("Failed to open firewall for {}: {}", cidr, e);
-                    }
+                    // ScanRDP: make sure the fixed port is let in through the
+                    // local firewall. Open to every source on purpose — the
+                    // allowed segment is enforced in process by
+                    // Connection::check_whitelist and must not change the OS
+                    // policy. Checking may need an elevation prompt, so this
+                    // runs on its own thread instead of stalling the accept
+                    // loop, and it only does anything the first time: once the
+                    // rule is confirmed, later launches leave the policy alone.
+                    std::thread::spawn(|| {
+                        crate::direct_ip::firewall_startup_check();
+                    });
                 }
                 Err(err) => {
                     // to-do: pass to ui
@@ -1455,9 +1460,11 @@ async fn direct_server(server: ServerPtr) {
             if disabled || port != get_direct_port() {
                 log::info!("Exit direct access listen");
                 listener = None;
-                if let Err(e) = crate::direct_ip::remove_firewall_rule() {
-                    log::error!("Failed to remove firewall rule: {}", e);
-                }
+                // ScanRDP: the firewall rule is deliberately left in place. It
+                // no longer mirrors the direct server or the allowed segment,
+                // so stopping the listener must not close the port in the OS
+                // policy — that used to delete a rule the user had already
+                // approved through an elevation prompt.
                 continue;
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
@@ -1481,7 +1488,10 @@ async fn direct_server(server: ServerPtr) {
                                     st,
                                     addr,
                                     true,
-                                    ConnectionMeta::default(),
+                                    ConnectionMeta {
+                                        is_direct_ip: true,
+                                        ..Default::default()
+                                    },
                                 )
                                 .await);
                             }

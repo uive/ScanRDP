@@ -441,6 +441,9 @@ impl Client {
         if hbb_common::is_ip_str(peer) {
             let addr = check_port(peer, crate::direct_ip::DIRECT_IP_PORT as i32);
             let mut conn = connect_tcp_local(addr, None, CONNECT_TIMEOUT).await?;
+            // ScanRDP: record the outbound attempt before the handshake, so a
+            // failed dial is still in the recent list and can be retried.
+            crate::direct_ip::touch_recent(peer, crate::direct_ip::Direction::Out);
             let pk = Self::secure_connection_tofu(peer, &mut conn).await?;
             return Ok(((conn, true, pk, None, "TCP"), (0, "".to_owned()), false));
         }
@@ -1645,32 +1648,34 @@ impl Client {
             Some(message::Union::DirectIdentity(di)) => di,
             _ => bail!("TOFU handshake: {} is not a ScanRDP direct-IP peer", peer_ip),
         };
-        let pk = &di.sign_pk[..];
-        let first = crate::direct_ip::tofu_check(peer_ip, pk)?;
-        if first {
-            // ScanRDP: never auto-trust. Show the real fingerprint in the main
-            // window and wait for the user to confirm before pinning it.
-            #[cfg(feature = "flutter")]
-            {
-                if !crate::direct_ip::wait_tofu_confirmation(peer_ip, pk).await? {
-                    bail!("TOFU: user refused first contact with {}", peer_ip);
-                }
-                crate::direct_ip::tofu_accept(peer_ip, pk);
-            }
-            #[cfg(not(feature = "flutter"))]
-            bail!(
-                "TOFU: first-contact confirmation requires the ScanRDP UI ({})",
-                peer_ip
-            );
-        }
+        // Verify the blob is self-signed by the key it carries before pinning
+        // anything, so a forged `sign_pk` can never become the pinned identity.
+        let pk = crate::direct_ip::verify_direct_identity(&di)?;
+        // ScanRDP: control is one-way. The controller never asks its own user to
+        // confirm the controlled side's fingerprint — the first contact pins the
+        // key silently and a changed key is still refused. Authorization is the
+        // controlled side's job (accept prompt + trust/revoke).
+        crate::direct_ip::tofu_pin(peer_ip, &pk)?;
         // `identity_handshake` signs SignedId with the same long-term key pair,
         // so that public key doubles as the verification key. Passing it as the
         // "rs_pk" lets the stock secure_connection verify our self-signed IdPk
         // and complete X25519 + secretbox key exchange verbatim.
-        let key_b64 = crate::encode64(pk);
+        let key_b64 = crate::encode64(&pk);
         let res = Self::secure_connection(&di.id, di.signed_id_pk.to_vec(), &key_b64, conn).await?;
         if res.is_none() {
             bail!("TOFU handshake: encryption negotiation failed for {}", peer_ip);
+        }
+        // ScanRDP: hand the controlled side our own signed identity, so it can
+        // show and pin our fingerprint too (trusted-controllers card and the
+        // inbound rows of the recent list). The channel is already encrypted
+        // here; a peer that does not know this message ignores it, so sending
+        // it never breaks a session. Display-only: a failure is not fatal.
+        if let Ok(our) = crate::direct_ip::direct_identity_message() {
+            match timeout(CONNECT_TIMEOUT, conn.send(&our)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("ScanRDP: could not send our identity to {peer_ip}: {e}"),
+                Err(_) => log::warn!("ScanRDP: timed out sending our identity to {peer_ip}"),
+            }
         }
         Ok(res)
     }

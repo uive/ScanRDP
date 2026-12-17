@@ -18,6 +18,10 @@ pub const DIRECT_IP_PORT: u16 = 929;
 
 /// Static address book: comma separated plain IPv4 addresses.
 pub const OPTION_IP_BOOK: &str = "direct-ip-book";
+/// Recent connections, both directions. JSON array of [`RecentEntry`], newest first.
+pub const OPTION_RECENT: &str = "direct-ip-recent";
+/// Entries kept in [`OPTION_RECENT`]; older ones are dropped.
+pub const RECENT_MAX: usize = 10;
 /// Default whitelist: allow all (a usable starting point; the access switch
 /// stays off by default and TOFU/password still gate every session).
 pub const DEFAULT_WHITELIST: &str = "0.0.0.0/0";
@@ -27,15 +31,128 @@ const TRUST_PREFIX: &str = "direct-ip-trust-";
 /// Comma separated index of trusted controller IPs (for listing / revoking).
 pub const OPTION_TRUST_INDEX: &str = "direct-ip-trusted";
 pub const FIREWALL_RULE_NAME: &str = "ScanRDP-Direct-IP";
+/// Outcome of the last [`firewall_check_and_repair`] attempt, for the UI.
+///
+/// Creating a Windows Firewall rule needs administrator rights, which a normal
+/// double-click launch does not have, and *reading* the rule store needs them
+/// too, so a non-elevated process cannot answer "is the port open" on its own.
+/// This option lets the UI say what the last real check found instead of
+/// pretending the rule is there.
+pub const OPTION_FIREWALL_STATE: &str = "direct-ip-firewall";
+/// Value stored in [`OPTION_FIREWALL_STATE`] when the rule is in place.
+pub const FIREWALL_STATE_OK: &str = "ok";
+/// Returned by [`firewall_check_and_repair`] when the rule was missing and this
+/// call put it in place. Also recorded as [`FIREWALL_STATE_OK`].
+pub const FIREWALL_STATE_CREATED: &str = "created";
+/// Prefix stored in [`OPTION_FIREWALL_STATE`] when it is not, followed by the
+/// reason. Kept short: it is shown in the UI.
+pub const FIREWALL_STATE_FAILED: &str = "failed";
 
-/// Local IPv4 addresses, physical NICs first (stable sort), virtual/loopback
-/// link-local and APIPA addresses filtered out.
+/// Which side started the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde_derive::Serialize, serde_derive::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    /// This machine dialed the peer (we are the controller).
+    Out,
+    /// The peer dialed this machine (we are the controlled side).
+    In,
+}
+
+/// One row of the recent-connections list.
+#[derive(Debug, Clone, serde_derive::Serialize, serde_derive::Deserialize)]
+pub struct RecentEntry {
+    pub ip: String,
+    /// Milliseconds since the Unix epoch; 0 when unknown.
+    pub ts: i64,
+    pub dir: Direction,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn recent_list() -> Vec<RecentEntry> {
+    let raw = Config::get_option(OPTION_RECENT);
+    let parsed: Vec<RecentEntry> = if raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&raw).unwrap_or_default()
+    };
+    if !parsed.is_empty() {
+        return parsed;
+    }
+    // One-time migration from the legacy manual address book, so an existing
+    // install does not come up with an empty list. Direction is unknown there.
+    let book = Config::get_option(OPTION_IP_BOOK);
+    let seeded: Vec<RecentEntry> = book
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.parse::<std::net::Ipv4Addr>().is_ok())
+        .map(|ip| RecentEntry {
+            ip: ip.to_owned(),
+            ts: 0,
+            dir: Direction::Out,
+        })
+        .collect();
+    if seeded.is_empty() {
+        return seeded;
+    }
+    save_recent(&seeded);
+    seeded
+}
+
+fn save_recent(list: &[RecentEntry]) {
+    let capped: Vec<&RecentEntry> = list.iter().take(RECENT_MAX).collect();
+    if let Ok(s) = serde_json::to_string(&capped) {
+        Config::set_option(OPTION_RECENT.to_owned(), s);
+    }
+}
+
+/// Record one session, newest first. An existing row for the same IP and
+/// direction is moved to the top rather than duplicated.
+pub fn touch_recent(ip: &str, dir: Direction) {
+    if ip.trim().parse::<std::net::Ipv4Addr>().is_err() {
+        return;
+    }
+    let mut list = recent_list();
+    list.retain(|e| !(e.ip == ip && e.dir == dir));
+    list.insert(
+        0,
+        RecentEntry {
+            ip: ip.to_owned(),
+            ts: now_ms(),
+            dir,
+        },
+    );
+    list.truncate(RECENT_MAX);
+    save_recent(&list);
+}
+
+pub fn remove_recent(ip: &str) {
+    let mut list = recent_list();
+    list.retain(|e| e.ip != ip);
+    save_recent(&list);
+}
+
+pub fn clear_recent() {
+    save_recent(&[]);
+}
+
+/// Local IPv4 addresses, physical NICs first (stable sort), loopback /
+/// unspecified / APIPA addresses filtered out.
+///
+/// A machine with several adapters (Hyper-V, VMware, VPN clients, Wi-Fi Direct)
+/// reports a whole list of addresses; the ones a peer can actually reach over
+/// the LAN are the ones on real NICs, so those come first. Virtual adapters are
+/// still listed — they are legitimate routes on some setups — just after.
 pub fn local_ipv4_sorted() -> Vec<String> {
     let mut v: Vec<(String, bool)> = Vec::new();
-    for it in default_net::get_interfaces() {
-        let physical = it.mac_addr.is_some() && !is_virtual_iface(&it.name);
-        for ip in &it.ipv4 {
-            let a = ip.addr;
+    for it in nics() {
+        let physical = classify_nic(&it) == NicKind::Physical;
+        for a in &it.ipv4 {
             let o = a.octets();
             if a.is_loopback() || a.is_unspecified() || (o[0] == 169 && o[1] == 254) {
                 continue;
@@ -54,13 +171,302 @@ pub fn local_ipv4_sorted() -> Vec<String> {
     out
 }
 
-fn is_virtual_iface(name: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "lo", "docker", "veth", "virbr", "vmnet", "vboxnet", "tun", "tap",
-        "tailscale", "zt", "utun", "ppp", "br-", "cni", "wg", "dummy",
-    ];
-    let n = name.to_lowercase();
-    PREFIXES.iter().any(|p| n.starts_with(p))
+/// One adapter, reduced to what the local-address list needs.
+///
+/// Collected straight from `GetAdaptersAddresses` on Windows. `default_net`
+/// additionally resolves every adapter's gateway MAC with `SendARP`, which is
+/// a blocking ARP probe: an adapter whose default gateway never answers (an
+/// APIPA WLAN still holding a stale gateway, a VPN, a Hyper-V switch) makes it
+/// sit on the whole timeout. On the dev machine that turned one enumeration
+/// into 4.1 s, and it ran on the Flutter UI isolate every 15 s — the window
+/// froze for four seconds out of every fifteen. Nothing here needs a gateway,
+/// so the probe is simply not made.
+struct NicInfo {
+    /// Adapter name: the GUID on Windows, `eth0` / `docker0` elsewhere.
+    name: String,
+    /// "以太网" / "WLAN" on Windows.
+    friendly_name: Option<String>,
+    /// "Realtek PCIe 2.5GbE Family Controller" / "Hyper-V Virtual Ethernet Adapter".
+    description: Option<String>,
+    /// Only Ethernet / 802.11 families can carry a usable LAN address.
+    lan_capable: bool,
+    /// `None` when the OS reports no hardware address (loopback, tunnel).
+    mac: Option<[u8; 6]>,
+    ipv4: Vec<std::net::Ipv4Addr>,
+}
+
+/// Adapters on Windows, without the gateway ARP probe `default_net` makes.
+///
+/// `GAA_FLAG_INCLUDE_GATEWAYS` is deliberately not requested and
+/// `FirstGatewayAddress` is never read: that is the field whose MAC costs
+/// seconds when the gateway is unreachable.
+#[cfg(target_os = "windows")]
+fn nics() -> Vec<NicInfo> {
+    use std::ffi::CStr;
+    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
+
+    // IANA ifType values that can carry a usable LAN address: Ethernet,
+    // Ethernet 3 Mbit, Fast Ethernet over twisted pair / fibre, 802.11 and
+    // Gigabit Ethernet. Everything else (loopback, tunnel, PPP, mobile
+    // broadband, unknown) is never a LAN NIC.
+    const LAN_IF_TYPES: &[u32] = &[6, 26, 62, 69, 71, 117];
+
+    unsafe fn wide(p: *const u16) -> Option<String> {
+        if p.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, len)))
+    }
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    // u64 so the buffer is 8-byte aligned, which IP_ADAPTER_ADDRESSES_LH needs.
+    let mut cap_bytes: u32 = 32 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    let ret;
+    loop {
+        buf = vec![0u64; (cap_bytes as usize + 7) / 8];
+        let r = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC.0 as u32,
+                flags,
+                None,
+                Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+                &mut cap_bytes,
+            )
+        };
+        if r != ERROR_BUFFER_OVERFLOW.0 {
+            ret = r;
+            break;
+        }
+        // cap_bytes now holds the size the API wants; grow and retry.
+    }
+    if ret != NO_ERROR.0 {
+        log::warn!("ScanRDP: GetAdaptersAddresses failed with {ret}");
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !cur.is_null() {
+        let a = unsafe { &*cur };
+        let name = unsafe {
+            if a.AdapterName.0.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(a.AdapterName.0 as *const std::ffi::c_char)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        let friendly_name = unsafe { wide(a.FriendlyName.0) };
+        let description = unsafe { wide(a.Description.0) };
+        let mac = if a.PhysicalAddressLength >= 6 {
+            let mut m = [0u8; 6];
+            m.copy_from_slice(&a.PhysicalAddress[..6]);
+            Some(m)
+        } else {
+            None
+        };
+
+        let mut ipv4 = Vec::new();
+        let mut ua = a.FirstUnicastAddress;
+        while !ua.is_null() {
+            let u = unsafe { &*ua };
+            if !u.Address.lpSockaddr.is_null() {
+                let sa = unsafe { &*u.Address.lpSockaddr };
+                if sa.sa_family == AF_INET {
+                    let sin = unsafe { &*(u.Address.lpSockaddr as *const SOCKADDR_IN) };
+                    let raw = unsafe { sin.sin_addr.S_un.S_addr };
+                    // sin_addr is stored in network byte order.
+                    let v = if cfg!(target_endian = "little") {
+                        raw.swap_bytes()
+                    } else {
+                        raw
+                    };
+                    ipv4.push(std::net::Ipv4Addr::from(v));
+                }
+            }
+            ua = u.Next;
+        }
+
+        out.push(NicInfo {
+            name,
+            friendly_name,
+            description,
+            lan_capable: LAN_IF_TYPES.contains(&a.IfType),
+            mac,
+            ipv4,
+        });
+        cur = a.Next;
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+fn nics() -> Vec<NicInfo> {
+    use default_net::interface::InterfaceType as T;
+    default_net::get_interfaces()
+        .into_iter()
+        .map(|it| NicInfo {
+            name: it.name.clone(),
+            friendly_name: it.friendly_name.clone(),
+            description: it.description.clone(),
+            lan_capable: matches!(
+                it.if_type,
+                T::Ethernet
+                    | T::Ethernet3Megabit
+                    | T::FastEthernetT
+                    | T::FastEthernetFx
+                    | T::GigabitEthernet
+                    | T::Wireless80211
+            ),
+            mac: it.mac_addr.map(|m| m.octets()),
+            ipv4: it.ipv4.iter().map(|n| n.addr).collect(),
+        })
+        .collect()
+}
+
+/// ScanRDP: how an adapter is classified for the local-address list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NicKind {
+    /// A real NIC in this machine.
+    Physical,
+    /// A hypervisor / VPN / loopback / otherwise software adapter.
+    Virtual,
+}
+
+/// Everything the OS says about an adapter, lowercased, joined into one string.
+///
+/// On Windows `name` is only the adapter GUID (`{5B3C1E4A-...}`), so the
+/// classification has to come from `friendly_name` ("以太网", "WLAN") and
+/// `description` ("Realtek PCIe 2.5GbE Family Controller", "Hyper-V Virtual
+/// Ethernet Adapter"). On Linux / macOS `name` is the useful one ("eth0",
+/// "docker0"). Matching a single joined string covers both.
+fn adapter_identity(it: &NicInfo) -> String {
+    let mut s = String::new();
+    for part in [
+        it.friendly_name.as_deref(),
+        it.description.as_deref(),
+        Some(it.name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        s.push(' ');
+        s.push_str(part);
+    }
+    s.to_lowercase()
+}
+
+/// Markers of a software adapter. Checked first: a virtual adapter's
+/// description very often also contains a media word ("Ethernet"), so the
+/// blacklist has to win over the whitelist below.
+const VIRTUAL_MARKERS: &[&str] = &[
+    // 虚拟化 / 虚拟机
+    "virtual", "虚拟", "hyper-v", "hyperv", "vmware", "vmnet", "vbox",
+    "virtualbox", "vethernet", "veth", "virbr", "host-only", "host only",
+    "parallels", "qemu", "xen", "kvm", "wsl", "docker", "container", "网桥",
+    "bridge",
+    // VPN / 隧道
+    "vpn", "tunnel", "隧道", "wireguard", "wintun", "openvpn", "softether",
+    "tailscale", "zerotier", "tun", "tap", "utun", "pppoe", "ppp",
+    // Windows 自带软件适配器
+    "loopback", "回环", "npcap", "miniport", "teredo", "isatap", "6to4",
+    "wi-fi direct", "rndis", "remote ndis", "wan ", "本地连接*",
+    // 其它非局域网设备
+    "bluetooth", "蓝牙", "dial-up", "拨号",
+];
+
+/// Chip / card vendors whose adapters are real hardware.
+const NIC_VENDORS: &[&str] = &[
+    "intel", "qualcomm", "atheros", "realtek", "mediatek", "broadcom",
+    "marvell", "killer", "aquantia", "mellanox", "nvidia", "solarflare",
+    "chelsio", "myricom", "tehuti", "qlogic", "emulex",
+    // 整机厂自带网卡
+    "d-link", "dlink", "tp-link", "tplink", "netgear", "asus", "asustek",
+    "dell", "hewlett", "hp ", "lenovo", "thinkpad", "apple", "macbook",
+    "imac", "samsung", "xiaomi", "huawei", "honor", "surface",
+];
+
+/// Medium / form-factor words a real NIC description carries.
+const NIC_MEDIA: &[&str] = &[
+    "以太网", "有线", "无线", "网卡", "ethernet", "wi-fi", "wifi", "wlan",
+    "wireless", "gbe", "gigabit", "10gbe", "2.5gbe", "5gbe", "802.11",
+    "family controller", "network controller",
+];
+
+/// MAC OUI prefixes handed out by hypervisors. Catches a virtual adapter whose
+/// name and description are both uninformative.
+const VIRTUAL_MAC_OUIS: &[[u8; 3]] = &[
+    [0x00, 0x15, 0x5D], // Hyper-V
+    [0x00, 0x03, 0xFF], // Microsoft Virtual PC / Virtual Server
+    [0x00, 0x50, 0x56], // VMware
+    [0x00, 0x0C, 0x29], // VMware
+    [0x00, 0x05, 0x69], // VMware
+    [0x00, 0x1C, 0x14], // VMware
+    [0x08, 0x00, 0x27], // VirtualBox
+    [0x0A, 0x00, 0x27], // VirtualBox host-only
+    [0x52, 0x54, 0x00], // QEMU / KVM
+    [0x00, 0x16, 0x3E], // Xen
+    [0x00, 0x1C, 0x42], // Parallels
+    [0x00, 0x0F, 0x4B], // Parallels
+    [0x02, 0x42, 0xAC], // Docker
+];
+
+fn is_virtual_mac(mac: &[u8; 6]) -> bool {
+    let o = *mac;
+    // A tunnel / loopback adapter reports an all-zero hardware address.
+    if o == [0u8; 6] {
+        return true;
+    }
+    VIRTUAL_MAC_OUIS.iter().any(|oui| o[..3] == oui[..])
+}
+
+/// ScanRDP: decide whether an adapter is a real NIC.
+///
+/// Three independent signals, in this order:
+/// 1. the adapter type — only Ethernet / 802.11 families can be a LAN NIC;
+/// 2. a marker of a software adapter in its name or description, or a
+///    hypervisor MAC prefix — any hit means virtual, and wins over the
+///    vendor / medium whitelist because a virtual adapter usually says
+///    "Ethernet" too;
+/// 3. otherwise it is physical only when the description actually names a
+///    known NIC vendor or medium. An adapter we cannot recognize is treated as
+///    virtual, so it sorts after the real ones instead of pretending to be one.
+fn classify_nic(it: &NicInfo) -> NicKind {
+    let identity = adapter_identity(it);
+    let kind = if !it.lan_capable {
+        NicKind::Virtual
+    } else if VIRTUAL_MARKERS.iter().any(|m| identity.contains(m)) {
+        NicKind::Virtual
+    } else if it.mac.as_ref().map_or(true, is_virtual_mac) {
+        NicKind::Virtual
+    } else if NIC_VENDORS.iter().any(|m| identity.contains(m))
+        || NIC_MEDIA.iter().any(|m| identity.contains(m))
+    {
+        NicKind::Physical
+    } else {
+        NicKind::Virtual
+    };
+    log::debug!(
+        "ScanRDP: adapter {:?} / {:?} / {:?} lan_capable={} mac={:?} -> {:?}",
+        it.name,
+        it.friendly_name,
+        it.description,
+        it.lan_capable,
+        it.mac,
+        kind
+    );
+    kind
 }
 
 /// Build the self-signed identity message the direct-IP listener sends before
@@ -107,80 +513,85 @@ pub fn fingerprint(pk: &[u8]) -> String {
         .join("-")
 }
 
+/// ScanRDP: this machine's own identity fingerprint.
+///
+/// Derived from the long-term signing key pair that `direct_identity_message`
+/// sends to a controller. The pair is generated once and persisted in the
+/// config (`Config::get_key_pair`), so this value is fixed for the life of the
+/// installation: it does not depend on the IP address, and it is what a peer
+/// would see when verifying us.
+pub fn local_fingerprint() -> String {
+    let (_sk, pk) = Config::get_key_pair();
+    fingerprint(&pk)
+}
+
 fn tofu_option(ip: &str) -> String {
     format!("{TOFU_PREFIX}{ip}")
 }
 
-/// TOFU check. Returns `true` on first contact (fingerprint not yet pinned).
-/// A changed key is rejected outright.
-pub fn tofu_check(ip: &str, pk: &[u8]) -> ResultType<bool> {
+/// ScanRDP: verify a peer's `DirectIdentity` blob and return its long-term
+/// signing key.
+///
+/// The blob is self-signed: `signed_id_pk` is an `IdPk` signed with the very
+/// key it carries, so verifying it proves the sender actually holds that key
+/// and that `id` was not swapped. Both ends run this — the controller on the
+/// blob the direct-IP listener sends before the handshake, the controlled side
+/// on the one the controller sends right after it.
+pub fn verify_direct_identity(di: &base::message_proto::DirectIdentity) -> ResultType<Vec<u8>> {
+    if di.sign_pk.len() != 32 || di.signed_id_pk.is_empty() {
+        bail!("ScanRDP: malformed direct identity");
+    }
+    let key = crate::get_rs_pk(&crate::encode64(&di.sign_pk[..]))
+        .ok_or_else(|| anyhow!("ScanRDP: unusable signing key in direct identity"))?;
+    let (id, _) = crate::decode_id_pk(&di.signed_id_pk, &key)?;
+    if id != di.id {
+        bail!("ScanRDP: direct identity id does not match its signature");
+    }
+    Ok(di.sign_pk.to_vec())
+}
+
+/// ScanRDP: record the peer's long-term key.
+///
+/// Control is one-way: the controller does not ask its own user to confirm the
+/// controlled side's fingerprint. The first contact pins the key silently and
+/// every later contact must match it, so a peer whose identity changed is still
+/// refused — but the controller never blocks on a dialog.
+///
+/// Authorization lives entirely on the controlled side (accept prompt +
+/// `trust_peer` / `revoke_trust`), so nothing is lost by dropping the prompt.
+pub fn tofu_pin(ip: &str, pk: &[u8]) -> ResultType<()> {
     if pk.len() != 32 {
         bail!("TOFU: invalid peer public key length from {ip}");
     }
     let hex: String = pk.iter().map(|b| format!("{b:02x}")).collect();
     let cur = Config::get_option(&tofu_option(ip));
     if cur.is_empty() {
-        log::info!("TOFU: first contact with {ip}, fingerprint {}", fingerprint(pk));
-        return Ok(true);
+        log::info!(
+            "ScanRDP: first contact with {ip}, pinning fingerprint {}",
+            fingerprint(pk)
+        );
+        Config::set_option(tofu_option(ip), hex);
+        return Ok(());
     }
     if cur != hex {
         bail!("TOFU: peer identity changed for {ip}, connection refused");
     }
-    Ok(false)
+    Ok(())
 }
 
-pub fn tofu_accept(ip: &str, pk: &[u8]) {
+/// ScanRDP: overwrite whatever key was pinned for `ip`.
+///
+/// Only used by the controlled side after [`tofu_pin`] reported a changed
+/// identity: the old trust belonged to the old key, so the caller drops that
+/// trust first and the user is asked to accept the new identity again. The
+/// controller side never gets here — it refuses the session outright.
+pub fn tofu_replace(ip: &str, pk: &[u8]) -> ResultType<()> {
+    if pk.len() != 32 {
+        bail!("TOFU: invalid peer public key length from {ip}");
+    }
     let hex: String = pk.iter().map(|b| format!("{b:02x}")).collect();
     Config::set_option(tofu_option(ip), hex);
-}
-
-/// Config key the UI writes to answer a first-contact confirmation.
-/// `Y` = trust, `N` = refuse. Empty means "still waiting".
-pub fn tofu_pending_key(ip: &str) -> String {
-    format!("{TOFU_PREFIX}pending-{ip}")
-}
-
-/// ScanRDP: ask the main window to show the peer's real fingerprint and wait
-/// for an explicit user decision before pinning it. Returns `true` only on
-/// explicit trust. Never silently accepts, never blocks forever.
-///
-/// The Rust side and Dart side share `Config` through the already-generated
-/// `main_set_option` FFI, so no new bridge function is needed here.
-#[cfg(feature = "flutter")]
-pub async fn wait_tofu_confirmation(ip: &str, pk: &[u8]) -> ResultType<bool> {
-    let key = tofu_pending_key(ip);
-    Config::set_option(key.clone(), String::new());
-    let event = serde_json::json!({
-        "name": "direct_ip_tofu_confirm",
-        "ip": ip,
-        "fingerprint": fingerprint(pk),
-        "key": key,
-    })
-    .to_string();
-    // `None` means no main window is listening; `Some(false)` means the sink
-    // rejected the event. Neither is a state in which we may auto-trust.
-    if !matches!(
-        crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, event),
-        Some(true)
-    ) {
-        bail!("TOFU: no UI available to confirm first contact with {ip}");
-    }
-    // 300 * 0.2s = 60s budget for the user to compare fingerprints.
-    for _ in 0..300 {
-        match Config::get_option(&key).as_str() {
-            "Y" => {
-                Config::set_option(key, String::new());
-                return Ok(true);
-            }
-            "N" => {
-                Config::set_option(key, String::new());
-                return Ok(false);
-            }
-            _ => hbb_common::sleep(0.2).await,
-        }
-    }
-    Config::set_option(key, String::new());
-    bail!("TOFU: first-contact confirmation timed out for {ip}");
+    Ok(())
 }
 
 /// Fingerprint already pinned for `ip`, if any (for UI display).
@@ -227,7 +638,7 @@ pub fn trust_peer(ip: &str, peer_id: &str, hwid: &[u8]) {
     let mut index = trusted_peers();
     if !index.iter().any(|x| x == ip) {
         index.push(ip.to_owned());
-        Config::set_option(OPTION_TRUST_INDEX, index.join(","));
+        Config::set_option(OPTION_TRUST_INDEX.to_string(), index.join(","));
     }
     log::info!("ScanRDP: trusted direct-IP controller {} ({})", ip, peer_id);
 }
@@ -258,8 +669,29 @@ pub fn is_trusted_peer(ip: &str, peer_id: &str, hwid: &[u8]) -> bool {
 pub fn revoke_trust(ip: &str) {
     Config::set_option(trust_option(ip), String::new());
     let index: Vec<String> = trusted_peers().into_iter().filter(|x| x != ip).collect();
-    Config::set_option(OPTION_TRUST_INDEX, index.join(","));
+    Config::set_option(OPTION_TRUST_INDEX.to_string(), index.join(","));
     log::info!("ScanRDP: revoked direct-IP trust for {}", ip);
+}
+
+/// ScanRDP: controller id stored in the trust record for `ip`, for the UI list.
+pub fn trusted_peer_id(ip: &str) -> String {
+    let raw = Config::get_option(&trust_option(ip));
+    if raw.is_empty() {
+        return String::new();
+    }
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_owned()))
+        .unwrap_or_default()
+}
+
+/// ScanRDP: reject anything that is not a plain IPv4 address. Used to guard the
+/// revoke entry point, whose argument ends up in a config key.
+pub fn validate_ip(ip: &str) -> ResultType<()> {
+    if ip.trim().parse::<std::net::Ipv4Addr>().is_err() {
+        bail!("invalid IPv4 address: {ip}");
+    }
+    Ok(())
 }
 
 /// ScanRDP: every controller IP currently trusted (index for listing/revoking).
@@ -306,67 +738,280 @@ pub fn validate_whitelist(v: &str) -> ResultType<()> {
     Ok(())
 }
 
-/// Open the local firewall for the fixed port, restricted to `cidr`.
-/// Failures must surface to the UI: a silent failure looks like a network error.
+/// Run a PowerShell script without ever showing a console window.
+///
+/// ScanRDP is a GUI process, so a bare `Command::new("powershell")` makes
+/// Windows allocate a visible console that flashes on every launch. Every
+/// firewall helper below must go through this wrapper.
 #[cfg(windows)]
-pub fn ensure_firewall_rule(cidr: &str) -> ResultType<()> {
-    validate_whitelist(cidr)?;
-    // Rebuild rather than accumulate: always drop the old rule first.
-    let _ = remove_firewall_rule();
-    // The installer ships a broad "{app_name} Service" program rule (any source);
-    // disable it so the source restriction below actually means something.
-    // Both the current name and the legacy upstream one are covered, in case an
-    // older build was installed on this machine before.
-    for legacy in ["ScanRDP Service", "RustDesk Service"] {
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile", "-NonInteractive", "-Command",
-                &format!(
-                    "Disable-NetFirewallRule -DisplayName '{legacy}' -ErrorAction SilentlyContinue"
-                ),
-            ])
-            .output();
+fn run_powershell_hidden(script: &str) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+}
+
+/// Record how the last firewall attempt went, so the UI can tell the truth
+/// about it instead of claiming the port is open.
+pub fn record_firewall_state(ok: bool, reason: &str) {
+    let v = if ok {
+        FIREWALL_STATE_OK.to_owned()
+    } else {
+        // One line, bounded: this is shown in the UI. PowerShell writes its
+        // errors in the console code page, which is not UTF-8 on a Chinese
+        // Windows, so a lossy decode leaves U+FFFD behind; a mangled reason is
+        // worse than none.
+        let first = reason.lines().next().unwrap_or("").trim();
+        let mut s: String = first.chars().take(160).collect();
+        if s.is_empty() || s.contains('\u{FFFD}') {
+            s = "see the log for details".to_owned();
+        }
+        format!("{FIREWALL_STATE_FAILED}: {s}")
+    };
+    Config::set_option(OPTION_FIREWALL_STATE.to_owned(), v);
+}
+
+/// What [`record_firewall_state`] last stored: `None` when no attempt was ever
+/// made, `Some(true)` when the rule is in place, `Some(false)` when it is not.
+pub fn firewall_state() -> Option<bool> {
+    let v = Config::get_option(OPTION_FIREWALL_STATE);
+    if v.is_empty() {
+        return None;
     }
-    let remote = whitelist_to_ps(cidr);
-    let ps = format!(
-        "New-NetFirewallRule -DisplayName '{name}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress {remote} -Profile Any -ErrorAction Stop",
+    if v == FIREWALL_STATE_OK {
+        return Some(true);
+    }
+    Some(false)
+}
+
+/// Whether this process may create a Windows Firewall rule.
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+}
+
+/// Absolute path to the PowerShell host, so elevating never depends on how the
+/// caller's `PATH` happens to be laid out.
+#[cfg(windows)]
+fn powershell_path() -> std::path::PathBuf {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    std::path::PathBuf::from(root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+/// The script that makes sure the open inbound rule exists, and reports what it
+/// found.
+///
+/// Reading the firewall store needs administrator rights on a real Windows
+/// installation: `Get-NetFirewallRule` answers "access denied" to a normal
+/// user, so a non-elevated process can never tell whether the port is open.
+/// That is why this script reports its verdict through a file and the caller
+/// reads that file, instead of the caller re-reading the store afterwards.
+///
+/// It is deliberately **non-destructive**: nothing is removed unless a usable
+/// rule is already in place at that moment. An earlier version deleted the rule
+/// first and created it afterwards, so a failing `New-NetFirewallRule` left the
+/// port closed and the user with no rule at all.
+///
+/// The installer ships broad "{app_name} Service" / "RustDesk Service" program
+/// rules. They are left alone on purpose: disabling them used to be how the
+/// source restriction was made to mean something, and with that restriction
+/// gone, disabling them would only risk closing the port.
+#[cfg(windows)]
+fn firewall_helper_script(result_path: &str) -> String {
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$name = '{name}'
+$port = {port}
+$out = '{out}'
+$res = ''
+function Test-Rule($r) {{
+    if ("$($r.Enabled)" -ne 'True') {{ return $false }}
+    if ("$($r.Direction)" -ne 'Inbound') {{ return $false }}
+    if ("$($r.Action)" -ne 'Allow') {{ return $false }}
+    $pf = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
+    # A rule whose port filter cannot be read is left alone: rebuilding it on
+    # every check would churn the policy for no gain.
+    if (-not $pf) {{ return $true }}
+    if ("$($pf.Protocol)" -ne 'TCP') {{ return $false }}
+    $lp = (@($pf.LocalPort) -join ',')
+    if ($lp -notmatch '(^|,)\s*{port}\s*(,|$)') {{ return $false }}
+    return $true
+}}
+try {{
+    $rules = @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)
+    $good = @($rules | Where-Object {{ Test-Rule $_ }})
+    $created = $false
+    if ($good.Count -eq 0) {{
+        New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress Any -Profile Any -Enabled True | Out-Null
+        $created = $true
+        $rules = @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)
+        $good = @($rules | Where-Object {{ Test-Rule $_ }})
+    }}
+    if ($good.Count -eq 0) {{ throw 'the rule was not found after creating it' }}
+    if ($rules.Count -gt 1) {{
+        $keep = $good[0].InstanceID
+        foreach ($r in $rules) {{
+            if ($r.InstanceID -ne $keep) {{
+                Remove-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+            }}
+        }}
+    }}
+    if ($created) {{ $res = 'created' }} else {{ $res = 'present' }}
+}} catch {{
+    $res = 'error: ' + $_.Exception.Message
+}}
+Set-Content -LiteralPath $out -Value $res -Encoding UTF8
+"#,
         name = FIREWALL_RULE_NAME,
         port = DIRECT_IP_PORT,
-        remote = remote,
-    );
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-        .output()
-        .map_err(|e| anyhow!("failed to run powershell: {e}"))?;
-    if !out.status.success() {
-        bail!("firewall rule failed: {}", String::from_utf8_lossy(&out.stderr));
+        out = result_path.replace('\'', "''"),
+    )
+}
+
+/// Hand the helper script to the shell with the `runas` verb, which is what
+/// raises the UAC prompt.
+///
+/// `ShellExecuteExW` is used rather than `ShellExecuteW` because it fails
+/// immediately and unambiguously when the user declines the prompt
+/// (`ERROR_CANCELLED`), instead of leaving the caller to guess from a return
+/// value that is only documented as "greater than 32". The helper's verdict
+/// arrives through the result file, so there is no need to keep the process
+/// handle open.
+#[cfg(windows)]
+fn run_helper_elevated(script_path: &std::path::Path) -> ResultType<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = {
+        let mut s = powershell_path().to_string_lossy().to_string();
+        s.push('\0');
+        s.encode_utf16().collect()
+    };
+    let params: Vec<u16> = {
+        let mut s = format!(
+            "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+            script_path.display()
+        );
+        s.push('\0');
+        s.encode_utf16().collect()
+    };
+
+    // Every field is a pointer or an integer, so an all-zero value is a valid
+    // starting point and spares us from naming the handle types just to null
+    // them.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.lpVerb = PCWSTR(verb.as_ptr());
+    info.lpFile = PCWSTR(file.as_ptr());
+    info.lpParameters = PCWSTR(params.as_ptr());
+    info.nShow = SW_HIDE.0;
+
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        // The failure comes back as an HRESULT; the low word is the Win32 code
+        // when the facility is FACILITY_WIN32 (0x8007xxxx).
+        let hr = e.code().0 as u32;
+        let code = if hr & 0xFFFF0000 == 0x80070000 { hr & 0xFFFF } else { hr };
+        // 1223 = ERROR_CANCELLED: the user closed the elevation prompt.
+        if code == 1223 {
+            bail!("the elevation prompt was declined");
+        }
+        bail!("could not start the elevated helper (error {code})");
     }
     Ok(())
 }
 
+/// Run the helper, elevating when needed, and return what it reported:
+/// `present`, `created` or `error: <reason>`.
+///
+/// Blocking: one PowerShell process, plus however long the user takes to answer
+/// the elevation prompt. Never call it from the UI isolate.
 #[cfg(windows)]
-fn whitelist_to_ps(cidr: &str) -> String {
-    let parts: Vec<String> = cidr
-        .split(',')
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() || parts.iter().any(|p| p == "0.0.0.0/0") {
-        "Any".to_owned()
-    } else if parts.len() == 1 {
-        parts[0].clone()
+fn run_firewall_helper() -> ResultType<String> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let dir = std::env::temp_dir();
+    let stamp = std::process::id();
+    let script_path = dir.join(format!("scanrdp-fw-{stamp}.ps1"));
+    let result_path = dir.join(format!("scanrdp-fw-{stamp}.txt"));
+    let script_arg = script_path.to_string_lossy().to_string();
+    let result_arg = result_path.to_string_lossy().to_string();
+
+    // A verdict left over from an earlier run would be read as this one's.
+    let _ = std::fs::remove_file(&result_path);
+    std::fs::write(&script_path, firewall_helper_script(&result_arg))?;
+
+    let started = if is_elevated() {
+        std::process::Command::new(powershell_path())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                &script_arg,
+            ])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .output()
+            .map(|_| ())
+            .map_err(|e| anyhow!("failed to run powershell: {e}"))
     } else {
-        format!("@({})", parts.join(","))
+        run_helper_elevated(&script_path)
+    };
+
+    let verdict = match started {
+        // The elevated helper was only *started*: the user may still be looking
+        // at the prompt, or may have declined it. Wait for the verdict file
+        // rather than trusting the launch.
+        Ok(()) => {
+            let mut found = None;
+            for _ in 0..225 {
+                if let Ok(s) = std::fs::read_to_string(&result_path) {
+                    let t = s.trim_start_matches('\u{feff}').trim().to_owned();
+                    if !t.is_empty() {
+                        found = Some(t);
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            found
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&script_path);
+            return Err(e);
+        }
+    };
+
+    let _ = std::fs::remove_file(&script_path);
+    let _ = std::fs::remove_file(&result_path);
+    match verdict {
+        Some(v) => Ok(v),
+        None => bail!("the firewall helper did not report a result"),
     }
 }
 
 #[cfg(windows)]
 pub fn remove_firewall_rule() -> ResultType<()> {
     let ps = format!("Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue");
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-        .output()
-        .map_err(|e| anyhow!("failed to run powershell: {e}"))?;
+    let out = run_powershell_hidden(&ps).map_err(|e| anyhow!("failed to run powershell: {e}"))?;
     if !out.status.success() {
         bail!("failed to remove firewall rule: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -374,16 +1019,14 @@ pub fn remove_firewall_rule() -> ResultType<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn ensure_firewall_rule(cidr: &str) -> ResultType<()> {
-    validate_whitelist(cidr)?;
+pub fn ensure_firewall_rule() -> ResultType<()> {
     // ufw is present on most desktop distros; firewalld handled separately by
     // deployment. No rule is created when neither exists (macOS-like behaviour).
+    // Open to every source, like the Windows rule: the allowed segment is
+    // enforced in process by `Connection::check_whitelist`.
     if std::path::Path::new("/usr/sbin/ufw").exists() {
         let out = std::process::Command::new("ufw")
-            .args([
-                "allow", "from", cidr.split(',').next().unwrap_or(cidr).trim(),
-                "to", "any", "port", &DIRECT_IP_PORT.to_string(), "proto", "tcp",
-            ])
+            .args(["allow", &format!("{DIRECT_IP_PORT}/tcp")])
             .output()
             .map_err(|e| anyhow!("failed to run ufw: {e}"))?;
         if !out.status.success() {
@@ -399,11 +1042,61 @@ pub fn remove_firewall_rule() -> ResultType<()> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn ensure_firewall_rule(_cidr: &str) -> ResultType<()> {
+pub fn ensure_firewall_rule() -> ResultType<()> {
     Ok(())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn remove_firewall_rule() -> ResultType<()> {
     Ok(())
+}
+
+/// Make sure the open inbound rule exists, creating it (elevating when this
+/// process is not already elevated) if it does not.
+///
+/// Returns [`FIREWALL_STATE_OK`] when the rule was already there,
+/// [`FIREWALL_STATE_CREATED`] when this call had to put it in place, and
+/// [`FIREWALL_STATE_FAILED`] otherwise. The same outcome is recorded in
+/// [`OPTION_FIREWALL_STATE`] for the UI.
+///
+/// Blocking, and it may wait for the user to answer an elevation prompt: never
+/// call it from the UI isolate.
+pub fn firewall_check_and_repair() -> String {
+    #[cfg(windows)]
+    let outcome = run_firewall_helper();
+    #[cfg(not(windows))]
+    let outcome = ensure_firewall_rule().map(|_| "present".to_owned());
+
+    match outcome {
+        Ok(v) if v == "present" => {
+            record_firewall_state(true, "");
+            FIREWALL_STATE_OK.to_owned()
+        }
+        Ok(v) if v == "created" => {
+            record_firewall_state(true, "");
+            FIREWALL_STATE_CREATED.to_owned()
+        }
+        Ok(v) => {
+            let reason = v.strip_prefix("error: ").unwrap_or(&v);
+            log::warn!("ScanRDP: the firewall helper reported: {reason}");
+            record_firewall_state(false, reason);
+            FIREWALL_STATE_FAILED.to_owned()
+        }
+        Err(e) => {
+            log::warn!("ScanRDP: could not check the firewall rule: {e}");
+            record_firewall_state(false, &e.to_string());
+            FIREWALL_STATE_FAILED.to_owned()
+        }
+    }
+}
+
+/// What the startup path runs: only pay for an elevated check when the rule was
+/// never confirmed, so an ordinary launch neither prompts nor touches the
+/// firewall policy again. Use [`firewall_check_and_repair`] to force a real
+/// check — that is what the 检测 button does.
+pub fn firewall_startup_check() -> String {
+    if firewall_state() == Some(true) {
+        return FIREWALL_STATE_OK.to_owned();
+    }
+    firewall_check_and_repair()
 }

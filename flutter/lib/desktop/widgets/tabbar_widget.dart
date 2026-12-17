@@ -653,9 +653,11 @@ class _DesktopTabState extends State<DesktopTab>
                         ),
                         Offstage(
                             offstage: !showTitle,
-                            child: const Text(
-                              "RustDesk",
-                              style: TextStyle(fontSize: 13),
+                            // ScanRDP 0.1.0: use the real app name from the
+                            // native side instead of the hardcoded "RustDesk".
+                            child: Text(
+                              getWindowName(),
+                              style: const TextStyle(fontSize: 13),
                             ).marginOnly(left: 2))
                       ]).marginOnly(
                         left: 5,

@@ -35,6 +35,13 @@ else:
 flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
 
+# ScanRDP: the runner exe, and the name a portable build is published under.
+# The published name deliberately has no "install.exe" suffix: the packer turns
+# that suffix into a `--install` run of the app, which is not what a portable
+# single-file build is for.
+app_name = 'ScanRDP'
+app_exe_name = f'{app_name}.exe'
+
 
 def get_deb_arch() -> str:
     custom_arch = os.environ.get("DEB_ARCH")
@@ -879,22 +886,24 @@ def build_flutter_windows(version, features, skip_portable_pack):
                  flutter_build_dir_2)
     if skip_portable_pack:
         return
+    # ScanRDP: pack the whole Release folder into one self-extracting exe. The
+    # payload's entry point is the runner's own exe name, so the packer
+    # extracts to %LOCALAPPDATA%\<exe stem> and launches that.
     os.chdir('libs/portable')
-    system2('pip3 install -r requirements.txt')
+    system2(f'"{sys.executable}" -m pip install -r requirements.txt')
     system2(
-        f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/rustdesk.exe')
+        f'"{sys.executable}" ./generate.py -f ../../{flutter_build_dir_2} -o . '
+        f'-e ../../{flutter_build_dir_2}/{app_exe_name}')
     os.chdir('../..')
-    if os.path.exists('./rustdesk_portable.exe'):
-        os.replace('./target/release/rustdesk-portable-packer.exe',
-                   './rustdesk_portable.exe')
+    packer = './target/release/rustdesk-portable-packer.exe'
+    portable = f'./{app_name}-portable.exe'
+    if os.path.exists(portable):
+        os.replace(packer, portable)
     else:
-        os.rename('./target/release/rustdesk-portable-packer.exe',
-                  './rustdesk_portable.exe')
+        os.rename(packer, portable)
+    os.replace(portable, f'./{app_name}-{version}.exe')
     print(
-        f'output location: {os.path.abspath(os.curdir)}/rustdesk_portable.exe')
-    os.rename('./rustdesk_portable.exe', f'./rustdesk-{version}-install.exe')
-    print(
-        f'output location: {os.path.abspath(os.curdir)}/rustdesk-{version}-install.exe')
+        f'output location: {os.path.abspath(os.curdir)}/{app_name}-{version}.exe')
 
 
 def main():

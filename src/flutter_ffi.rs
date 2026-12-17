@@ -1192,13 +1192,94 @@ pub fn main_get_direct_ip_fingerprint(ip: String) -> SyncReturn<String> {
     SyncReturn(crate::direct_ip::tofu_pinned_fingerprint(&ip))
 }
 
-/// ScanRDP: edit the allowed network segment, then rebuild the firewall rule
-/// so the UI whitelist and the OS firewall never drift apart.
+/// ScanRDP: this machine's own identity fingerprint. Fixed for the life of the
+/// installation — it comes from the persisted long-term key pair, not from the
+/// IP address, so it never changes when the host moves to another network.
+pub fn main_get_local_direct_ip_fingerprint() -> SyncReturn<String> {
+    SyncReturn(crate::direct_ip::local_fingerprint())
+}
+
+/// ScanRDP: edit the allowed network segment.
+///
+/// This is enforced **in process only**: `Connection::check_whitelist` runs on
+/// every `on_open` and refuses a source address outside the segment. The OS
+/// firewall is deliberately not touched — it keeps the fixed port open to every
+/// source and never follows this value, so editing the segment can neither fail
+/// nor change the OS policy.
 pub fn main_set_direct_ip_whitelist(v: String) -> hbb_common::anyhow::Result<()> {
     crate::direct_ip::validate_whitelist(&v)?;
-    main_set_option("whitelist".to_owned(), v.clone())?;
-    crate::direct_ip::ensure_firewall_rule(&v)?;
+    main_set_option("whitelist".to_owned(), v)
+}
+
+/// ScanRDP: check whether the inbound firewall rule exists and create it when
+/// it does not, asking for administrator rights if needed.
+///
+/// Returns `FIREWALL_STATE_OK` when the rule was already there,
+/// `FIREWALL_STATE_CREATED` when this call put it in place, otherwise
+/// `FIREWALL_STATE_FAILED`. The outcome is also recorded in
+/// `direct-ip-firewall`, which the UI reads.
+///
+/// Deliberately **not** a `SyncReturn`: it runs a PowerShell process and may
+/// wait for the user to answer the elevation prompt, so it must not run on the
+/// UI isolate.
+pub fn main_check_direct_ip_firewall() -> String {
+    crate::direct_ip::firewall_check_and_repair()
+}
+
+/// ScanRDP: controllers this machine has accepted on a direct-IP session.
+/// JSON array of `{"ip":..,"id":..,"fp":..}`; empty when nothing is trusted.
+/// `id` is what the controller reported about itself; `fp` is the fingerprint
+/// of the long-term key it actually signed with, and is what identifies it.
+pub fn main_get_trusted_direct_ip_peers() -> SyncReturn<String> {
+    let list: Vec<serde_json::Value> = crate::direct_ip::trusted_peers()
+        .into_iter()
+        .map(|ip| {
+            serde_json::json!({
+                "ip": ip,
+                "id": crate::direct_ip::trusted_peer_id(&ip),
+                "fp": crate::direct_ip::tofu_pinned_fingerprint(&ip),
+            })
+        })
+        .collect();
+    SyncReturn(serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_owned()))
+}
+
+/// ScanRDP: revoke the trust recorded for one controller, so its next session
+/// goes back through the accept prompt. The controlled side's only way out.
+pub fn main_revoke_direct_ip_trust(ip: String) -> hbb_common::anyhow::Result<()> {
+    crate::direct_ip::validate_ip(&ip)?;
+    crate::direct_ip::revoke_trust(&ip);
     Ok(())
+}
+
+/// ScanRDP: recent direct-IP sessions in both directions, newest first.
+/// JSON array of `{"ip":..,"ts":..,"dir":"out"|"in","fp":..}`, where `fp` is the
+/// peer's pinned fingerprint or an empty string when none was ever recorded.
+pub fn main_get_recent_direct_ip() -> SyncReturn<String> {
+    let list: Vec<serde_json::Value> = crate::direct_ip::recent_list()
+        .into_iter()
+        .map(|e| {
+            serde_json::json!({
+                "ip": e.ip,
+                "ts": e.ts,
+                "dir": e.dir,
+                "fp": crate::direct_ip::tofu_pinned_fingerprint(&e.ip),
+            })
+        })
+        .collect();
+    SyncReturn(serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_owned()))
+}
+
+/// ScanRDP: drop one entry from the recent list.
+pub fn main_remove_recent_direct_ip(ip: String) -> hbb_common::anyhow::Result<()> {
+    crate::direct_ip::validate_ip(&ip)?;
+    crate::direct_ip::remove_recent(&ip);
+    Ok(())
+}
+
+/// ScanRDP: empty the recent list. Fingerprints and trust are untouched.
+pub fn main_clear_recent_direct_ip() {
+    crate::direct_ip::clear_recent();
 }
 
 pub fn main_get_connect_status() -> String {
