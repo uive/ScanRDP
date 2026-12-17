@@ -1,9 +1,16 @@
-# RustDesk Guide
+# ScanRDP Developer Guide
+
+This branch is the ScanRDP 0.1.0 fork. It keeps the RustDesk engine and shared
+crates, but the default desktop surface is the direct-IP home page in
+`flutter/lib/desktop/pages/scanrdp_home_page.dart`. Cargo package names and some
+internal paths still use upstream `rustdesk` identifiers for compatibility; the
+published executable, UI, icons, config files, and firewall rule use ScanRDP.
 
 ## Project Layout
 
 ### Directory Structure
 * `src/` Rust app
+* `src/direct_ip.rs` ScanRDP LAN inventory, allowlist validation, fingerprint/TOFU, trusted controllers, recent list, firewall helper
 * `src/server/` audio / clipboard / input / video / network
 * `src/platform/` platform-specific code
 * `src/ui/` legacy Sciter UI (deprecated)
@@ -16,11 +23,13 @@
 * `libs/base/src/config/keys.rs` the single import path for all options
 
 ### Key Components
-- **Remote Desktop Protocol**: Custom protocol implemented in `src/rendezvous_mediator.rs` for communicating with rustdesk-server
+- **Direct-IP listener**: `src/rendezvous_mediator.rs` listens on fixed TCP 929 when `direct-server = 'Y'`; no ID or rendezvous server is used by this workflow
+- **Direct-IP security**: `src/direct_ip.rs` owns signed peer identity, TOFU pinning, trusted-controller records, recent entries, and the Windows Firewall helper; `src/server/connection.rs` enforces the in-process allowlist
 - **Screen Capture**: Platform-specific screen capture in `libs/scrap/`
 - **Input Handling**: Cross-platform input simulation in `libs/enigo/`
 - **Audio/Video Services**: Real-time audio/video streaming in `src/server/`
 - **File Transfer**: Secure file transfer implementation in `libs/base/src/fs.rs`
+- **Single-file packaging**: `libs/portable/` embeds a Brotli-compressed Release folder; `build.py` emits `ScanRDP-<version>.exe`
 
 `hbb_common` is a git submodule shared with the server, so changing it costs a
 round-trip. Put client-only code in `libs/base` instead; it is a normal
@@ -30,9 +39,27 @@ workspace member. `base::config::keys` re-exports the handful of keys
 ### UI Architecture
 - **Legacy UI**: Sciter-based (deprecated) - files in `src/ui/`
 - **Modern UI**: Flutter-based - files in `flutter/`
+  - ScanRDP home page: `flutter/lib/desktop/pages/scanrdp_home_page.dart`
   - Desktop: `flutter/lib/desktop/`
   - Mobile: `flutter/lib/mobile/`
   - Shared: `flutter/lib/common/` and `flutter/lib/models/`
+
+### ScanRDP invariants
+
+* The allowlist is an in-process policy in `Connection::check_whitelist()`. The
+  Windows Firewall rule is only a fixed `Any / TCP 929` port gate. Never couple
+  allowlist edits to firewall creation/deletion.
+* The firewall helper reports its own result through a temporary file. An
+  unprivileged parent must not infer rule state from `Get-NetFirewallRule`;
+  that read can fail with access denied.
+* Never delete an existing `ScanRDP-Direct-IP` rule when the listener stops or
+  when startup state is merely unconfirmed. Only create after confirming no
+  usable rule exists, and clean duplicates only after a good rule is present.
+* Do not return a `SyncReturn` FFI for work that can block (firewall checks,
+  adapter enumeration). The Dart UI isolate and the Win32 message loop are not
+  the same thread; blocking the wrong one freezes the window.
+* Local IPv4 enumeration must not call `SendARP` for gateway addresses. Use
+  `GetAdaptersAddresses` and sort physical adapters ahead of virtual ones.
 
 ## Rust Rules
 
@@ -176,7 +203,7 @@ Before considering any implementation complete, perform a minimization pass over
 A refactor added to cover a corner case rarely converges. Each new counter, timestamp, cache or eviction/expiry rule interacts with state that existing code relies on, and the next review round finds the problems it introduced.
 
 * A corner case is still worth fixing when the fix is easy and low-risk: a local change of a few lines that adds no state and changes no existing lookup, such as moving a check or refusing bad input earlier.
-* When the only fix needs new state, a new lifecycle rule or a restructure, and the code already fails cleanly there or behaves as master does, document it as a known limit in the PR instead. Anything beyond the easy fix needs the maintainer's explicit go-ahead first.
+* When the only fix needs new state, a new lifecycle rule or a restructure, and the code already fails cleanly there or behaves as the base branch does, document it as a known limit in the PR instead. Anything beyond the easy fix needs the maintainer's explicit go-ahead first.
 * Before adding state that reorders, expires or reuses existing data, list every lookup that reads that data and check each one still holds.
 * Prefer a clean failure, where the operation reports an error, over machinery that tries to make a rare case succeed.
 * A severity label from any reviewer (P1, Critical, Major) is not a triage result. Apply the next rule by consequence, not by label.
@@ -187,7 +214,7 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 
 ## Tests
 
-* A fix gets regression tests for the reported behavior only: they fail on master and pass with the fix. One to three tests is normal.
+* A fix gets regression tests for the reported behavior only: they fail on `scanrdp/0.1.0` and pass with the fix. One to three tests is normal.
 * Assert what the user sees or what the API returns. Do not test private state, the order an algorithm runs its steps in, or each corner case raised in review.
 * Do not add test infrastructure (browser runners, golden/screenshot harnesses, new mock layers, test-only hooks in production code) for a bug fix unless the maintainer asks.
 * If the test diff is more than twice the fix, cut it back to the tests that pin the reported behavior. A state that needs long setup to reach is usually too rare to fix.
@@ -202,7 +229,7 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 * A missing local Windows, macOS or Linux machine is no reason to skip an end-to-end test, to call it unverifiable, or to hand it back to the author. Run it on a GitHub-hosted Actions runner (`windows-2022`, `windows-11-arm`, `macos-latest`, `ubuntu-24.04`).
 * Use a workflow that runs on `push` to a throwaway branch, in this repository if you can push to it, otherwise on your fork. `workflow_dispatch` only starts a workflow that already exists on the default branch. Delete the branch when the test is done.
 * Test the build under review: the PR's CI artifact when there is one, otherwise a build made in the workflow. Record the commit, runner image and result in the PR.
-* A peer needs no rendezvous server. Before its first start, write `RustDesk.toml` (`password`) and the `RustDesk2.toml` options `direct-server = 'Y'` and `custom-rendezvous-server = '127.0.0.1'`, so it does not register on the public server. Then connect a controller on the same runner to `127.0.0.1:21118`: a second RustDesk with `--connect 127.0.0.1:21118 --password <pw>`, or a small protocol client.
+* A peer needs no rendezvous server for the ScanRDP workflow. Before its first start, write `ScanRDP.toml` (`password`) and the `ScanRDP2.toml` option `direct-server = 'Y'`. The listener uses fixed TCP 929; do not set `custom-rendezvous-server` for this test. Then connect a controller on the same runner to `127.0.0.1`: a second ScanRDP with `--connect 127.0.0.1 --password <pw>` (the fixed port is appended by the client), or a small protocol client.
 * Script or configure on the runner any step that waits for a person, such as a UAC prompt, and say in the PR what you changed.
 * On `windows-2022` the job runs as `runneradmin` with a full administrator token, even through a scheduled task with the limited run level, and UAC consent needs no click (`ConsentPromptBehaviorAdmin = 0`). To test a standard user or an administrator with a split token, create local accounts with `New-LocalUser` (`net user` prompts for passwords over 14 characters) and start the app as that account with `CreateProcessWithLogonW`.
 * Logs and artifacts of a public repository are public. Use throwaway accounts and passwords, do not print IDs or tokens, and encrypt anything you have to take out.
@@ -238,7 +265,7 @@ Then translate that source into the file's target language (infer the language f
 
 * Only fill empty values. Never change keys, and never touch existing non-empty translations.
 * Preserve placeholders (`{}`) and escape sequences (`\n`, `\"`) exactly as in the source.
-* Do not translate brand or technical tokens: `RustDesk`, `Socks5`, `TLS`, `UAC`, `Wayland`, `X11`, `TCP`, `UDP`, `2FA`, `RDP`, `D3D`, etc.
+* Do not translate brand or technical tokens: `ScanRDP`, `Socks5`, `TLS`, `UAC`, `Wayland`, `X11`, `TCP`, `UDP`, `2FA`, `RDP`, `D3D`, etc. Keep `RustDesk` unchanged only where an upstream compatibility string or license text still uses it.
 * Copy URL values (e.g. `doc_*` keys) verbatim from `en.rs`.
 
 ### Adding new keys (feature work)

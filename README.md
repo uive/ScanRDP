@@ -1,182 +1,216 @@
 <p align="center">
-  <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
-  <a href="#raw-steps-to-build">Build</a> •
-  <a href="#how-to-build-with-docker">Docker</a> •
-  <a href="#file-structure">Structure</a> •
-  <a href="#screenshots">Screenshots</a><br>
-  [<a href="docs/README-UA.md">Українська</a>] | [<a href="docs/README-CS.md">česky</a>] | [<a href="docs/README-ZH.md">中文</a>] | [<a href="docs/README-HU.md">Magyar</a>] | [<a href="docs/README-ES.md">Español</a>] | [<a href="docs/README-FA.md">فارسی</a>] | [<a href="docs/README-FR.md">Français</a>] | [<a href="docs/README-DE.md">Deutsch</a>] | [<a href="docs/README-PL.md">Polski</a>] | [<a href="docs/README-ID.md">Indonesian</a>] | [<a href="docs/README-FI.md">Suomi</a>] | [<a href="docs/README-ML.md">മലയാളം</a>] | [<a href="docs/README-JP.md">日本語</a>] | [<a href="docs/README-NL.md">Nederlands</a>] | [<a href="docs/README-IT.md">Italiano</a>] | [<a href="docs/README-RU.md">Русский</a>] | [<a href="docs/README-PTPT.md">Português (Portugal)</a>] | [<a href="docs/README-PTBR.md">Português (Brasil)</a>] | [<a href="docs/README-EO.md">Esperanto</a>] | [<a href="docs/README-KR.md">한국어</a>] | [<a href="docs/README-AR.md">العربي</a>] | [<a href="docs/README-VN.md">Tiếng Việt</a>] | [<a href="docs/README-DA.md">Dansk</a>] | [<a href="docs/README-GR.md">Ελληνικά</a>] | [<a href="docs/README-TR.md">Türkçe</a>] | [<a href="docs/README-NO.md">Norsk</a>] | [<a href="docs/README-RO.md">Română</a>] | [<a href="docs/README-KA.md">ქართული</a>]<br>
-  <b>We need your help to translate this README, <a href="https://github.com/rustdesk/rustdesk/tree/master/src/lang">RustDesk UI</a> and <a href="https://github.com/rustdesk/doc.rustdesk.com">RustDesk Doc</a> to your native language</b>
+  <img src="res/logo-header.svg" alt="ScanRDP" width="420"><br>
+  <strong>Focused remote desktop for LAN direct-IP access.</strong>
 </p>
 
-> [!Caution]
-> **Misuse Disclaimer:** <br>
-> The developers of RustDesk do not condone or support any unethical or illegal use of this software. Misuse, such as unauthorized access, control or invasion of privacy, is strictly against our guidelines. The authors are not responsible for any misuse of the application.
+<p align="center">
+  <a href="#features">Features</a> •
+  <a href="#quick-start">Quick start</a> •
+  <a href="#security-model">Security model</a> •
+  <a href="#portable-vs-installed">Portable vs installed</a> •
+  <a href="#build-from-source">Build</a> •
+  <a href="#project-layout">Layout</a><br>
+  [English] | [中文](docs/README-ZH.md)
+</p>
 
+> [!IMPORTANT]
+> ScanRDP is intended only for authorized administration of machines you own or
+> are explicitly allowed to access. Unauthorized access, control, or privacy
+> invasion is not supported.
 
-Chat with us: [Discord](https://discord.gg/nDceKgxnkV) | [Twitter](https://twitter.com/rustdesk) | [Reddit](https://www.reddit.com/r/rustdesk) | [YouTube](https://www.youtube.com/@rustdesk)
+## What is ScanRDP?
 
-[![RustDesk Server Pro](https://img.shields.io/badge/RustDesk%20Server%20Pro-Advanced%20Features-blue)](https://rustdesk.com/pricing.html)
+ScanRDP is a Windows-first fork of RustDesk, currently at **0.1.0**. It keeps the
+proven Rust remote-desktop engine and Flutter UI, but replaces the default home
+screen with a smaller, direct-IP workflow:
 
-Yet another remote desktop solution, written in Rust. Works out of the box with no configuration required. You have full control of your data, with no concerns about security. You can use our rendezvous/relay server, [set up your own](https://rustdesk.com/server), or [write your own rendezvous/relay server](https://github.com/rustdesk/rustdesk-server-demo).
+- see the IPv4 addresses of this machine, with physical NICs listed first;
+- connect to a peer by IPv4 address, without entering an ID or using a relay;
+- verify peer identity with a short, human-comparable fingerprint;
+- manage explicitly trusted controllers and a recent-connections list;
+- keep the Windows Firewall rule for direct connections in a known-good state;
+- ship as a single self-extracting `ScanRDP-<version>.exe`.
 
-![image](https://user-images.githubusercontent.com/71636191/171661982-430285f0-2e12-4b1d-9957-4a58e375304d.png)
+The upstream ID/rendezvous/relay code is still present in the repository, but
+the custom ScanRDP home page is the default desktop experience. This README
+describes the ScanRDP workflow as implemented in this branch, not the generic
+upstream product.
 
-RustDesk welcomes contribution from everyone. See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for help getting started.
+## Features
 
-[**FAQ**](https://github.com/rustdesk/rustdesk/wiki/FAQ)
+### Direct-IP connection
 
-[**BINARY DOWNLOAD**](https://github.com/rustdesk/rustdesk/releases)
+- **Fixed port:** the listener uses TCP **929** only. The port is not shown in
+  the UI and is not configurable in 0.1.0.
+- **Plain IPv4 target:** type the controlled machine's address in the
+  **连接到 / Connect** box and press **连接**. Recent entries are clickable.
+- **Inbound switch:** **允许接入** controls whether the direct listener runs.
+- **Tray behavior:** closing the window hides it to the system tray; use the
+  tray menu to exit the process.
 
-[**NIGHTLY BUILD**](https://github.com/rustdesk/rustdesk/releases/tag/nightly)
+### Local address discovery
 
-[<img src="https://f-droid.org/badge/get-it-on.png"
-    alt="Get it on F-Droid"
-    height="80">](https://f-droid.org/en/packages/com.carriez.flutter_hbb)
-[<img src="https://flathub.org/api/badge?svg&locale=en"
-    alt="Get it on Flathub"
-    height="80">](https://flathub.org/apps/com.rustdesk.RustDesk)
+`本机地址` lists usable IPv4 addresses. Loopback, unspecified, and APIPA
+(`169.254.*.*`) addresses are skipped. On Windows the list is built with
+`GetAdaptersAddresses` instead of `default_net`: no gateway `SendARP` probe is
+made, so an unreachable gateway on a virtual or stale adapter cannot freeze the
+UI for seconds.
 
-## Dependencies
+Adapters are sorted, not hidden:
 
-Desktop versions use Flutter or Sciter (deprecated) for GUI. This tutorial is for Sciter only, since it is easier and more friendly to start. Check out our [CI](https://github.com/rustdesk/rustdesk/blob/master/.github/workflows/flutter-build.yml) for building the Flutter version.
+1. Ethernet and 802.11 interface types first;
+2. adapters whose name or description contains Hyper-V, VMware, VirtualBox,
+   WSL, Docker, VPN, TAP/TUN, bridge, or similar virtual markers are moved after
+   physical ones;
+3. remaining adapters are recognized by vendor/media words such as Intel,
+   Realtek, Qualcomm, MediaTek, Ethernet, WLAN, Wi-Fi, or 有线 / 无线.
 
-Please download Sciter dynamic library yourself.
+Unknown adapters sort after recognized hardware but are still available, since
+they can be legitimate routes in some setups.
 
-[Windows](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.win/x64/sciter.dll) |
-[Linux](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.lnx/x64/libsciter-gtk.so) |
-[macOS](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.osx/libsciter.dylib)
+### Peer identity and trust
 
-## Raw Steps to build
+- Each direct peer presents a signed identity message before the session.
+- The public key is pinned on first contact (**TOFU**, trust on first use) and
+  displayed as a short fingerprint in a rounded chip.
+- If the fingerprint changes for the same IP, the connection is refused until
+  the old trust is revoked and the new identity is accepted.
+- **已信任的主控端** shows controllers this machine has accepted. Each row
+  shows `IP + fingerprint` on one line and the reported peer ID below it. Trust
+  can be revoked individually.
+- **最近的连接** keeps up to 10 entries with direction and peer fingerprint.
+  `未记录指纹` means that peer has not sent an identity yet; it is not a
+  connection failure.
 
-- Prepare your Rust development env and C++ build env
+### Allowlist and firewall
 
-- Install [vcpkg](https://github.com/microsoft/vcpkg), and set `VCPKG_ROOT` env variable correctly
+The allowlist and the OS firewall are deliberately separate:
 
-  - Windows: vcpkg install libvpx:x64-windows-static libyuv:x64-windows-static opus:x64-windows-static aom:x64-windows-static
-  - Linux/macOS: vcpkg install libvpx libyuv opus aom
+| Layer | Scope | State |
+| --- | --- | --- |
+| Windows Firewall rule `ScanRDP-Direct-IP` | Allows inbound **TCP 929** from **Any** | Created/repaired only when missing or unconfirmed |
+| In-process `whitelist` option | Decides which source IPs may start a session | Default `0.0.0.0/0`; comma-separated IPv4/CIDR; edited in the UI |
 
-- run `cargo run`
+Editing `允许网段` only writes the in-process option. It never rewrites the
+firewall rule. The rule is intentionally broad because the real access decision
+is made by `Connection::check_whitelist()` after the socket address is known.
 
-## [Build](https://rustdesk.com/docs/en/dev/build/)
+On first successful direct-listener start, or when no rule has ever been
+confirmed, ScanRDP checks the rule. If missing, it runs a helper through an
+elevated PowerShell process and writes the result to a temporary file that the
+unprivileged parent can read. Existing usable rules are kept; duplicates are
+removed only after a good rule is confirmed. The **检测** button forces a
+fresh check and reports `已开放`, `已自动创建`, or `创建失败`.
 
-## How to Build on Linux
+## Quick start
 
-### Ubuntu 18 (Debian 10)
+1. Obtain `ScanRDP-0.1.0.exe` (or build it as described below) and run it.
+   The single-file executable extracts its payload to
+   `%LOCALAPPDATA%\scanrdp` and launches `ScanRDP.exe`.
+2. On the machine you want to control, turn on **允许接入**.
+3. Check the shield in **连接安全**. If it is not green, press **检测** and
+   approve the elevation prompt if Windows asks.
+4. Read the machine's IPv4 address from **本机地址**.
+5. On the controlling machine, enter that address in **连接到** and press
+   **连接**. Complete the normal session authorization and compare the peer
+   fingerprint when prompted.
 
-```sh
-sudo apt install -y zip g++ gcc git curl wget nasm yasm libgtk-3-dev clang libxcb-randr0-dev libxdo-dev \
-        libxfixes-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev libpulse-dev cmake make \
-        libclang-dev ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+Only use this on networks and machines you are authorized to administer.
+
+## Security model
+
+- Sessions use the inherited encrypted transport and authentication code.
+- Direct-peer identity is a signed long-term key; the short fingerprint is for
+  human comparison and TOFU pinning.
+- An accepted controller is remembered as a trust record tied to its IP, peer
+  ID, hardware ID, and identity. Revoking it removes the shortcut; the next
+  session requires acceptance again.
+- The in-process allowlist is checked on every inbound connection. Its default
+  `0.0.0.0/0` is a usable starting point, not a security boundary by itself;
+  narrow it for controlled deployments.
+- The firewall rule is a OS-level port gate, not the identity or IP policy.
+  It is fixed to `Any / TCP 929` so that changing the allowlist cannot leave
+  the port closed.
+
+## Portable vs installed
+
+| | Single-file portable (current default) | Installed build |
+| --- | --- | --- |
+| Artifact | `ScanRDP-<version>.exe` | Installer launched with `--install` |
+| What it does | Brotli-compresses the Release folder into `data.bin`, embeds it in a small packer, then extracts and runs `ScanRDP.exe` | Runs the inherited installer flow, including shortcuts and uninstall support |
+| Extract/install location | `%LOCALAPPDATA%\scanrdp` by default | Chosen by the installer |
+| Start menu / uninstall entry | No | Yes |
+| Update behavior | Re-extracts when the embedded build timestamp changes; removes files no longer in the package | Managed by the installer |
+| Trigger | Ordinary double-click | `--install`, or a packer exe whose name ends in `install.exe` |
+
+`build.py` intentionally publishes the portable artifact as
+`ScanRDP-<version>.exe`. If the packer were named `install.exe`, the same binary
+would enter installer mode instead of the portable path.
+
+## Build from source
+
+Prerequisites on Windows:
+
+- Rust 1.75+ and Visual Studio C++ build tools with the Windows SDK;
+- Flutter SDK compatible with Dart 3.1+;
+- Python 3 and `pip`;
+- vcpkg with `VCPKG_ROOT` set and `libvpx`, `libyuv`, `opus`, `aom`
+  installed for the target triplet.
+
+From the repository root:
+
+```powershell
+git clone https://github.com/uive/ScanRDP.git
+cd ScanRDP
+python build.py --flutter
 ```
 
-### openSUSE Tumbleweed
+The script builds the Rust library, builds the Flutter Windows runner, copies
+the virtual-display helper, compresses the Release folder, builds the portable
+packer, and writes:
 
-```sh
-sudo zypper install gcc-c++ git curl wget nasm yasm gcc gtk3-devel clang libxcb-devel libXfixes-devel cmake alsa-lib-devel gstreamer-devel gstreamer-plugins-base-devel xdotool-devel
+```text
+ScanRDP-0.1.0.exe
 ```
 
-### Fedora 28 (CentOS 8)
+Other useful commands:
 
-```sh
-sudo yum -y install gcc-c++ git curl wget nasm yasm gcc gtk3-devel clang libxcb-devel libxdo-devel libXfixes-devel pulseaudio-libs-devel cmake alsa-lib-devel gstreamer1-devel gstreamer1-plugins-base-devel
+```powershell
+# Keep only the Release folder, no self-extracting package
+python build.py --flutter --skip-portable-pack
+
+# Reuse an existing Flutter build and only refresh the package
+python build.py --flutter --skip-cargo
+
+# Print the cargo feature list selected by a set of flags
+python build.py --flutter --print-features
 ```
 
-### Arch (Manjaro)
+The packer's resource compiler is discovered by scanning the installed Windows
+Kits directories. If the SDK is installed in an unusual place, set
+`WINRES_RC_DIR` to the directory containing `rc.exe`.
 
-```sh
-sudo pacman -Syu --needed unzip git cmake gcc curl wget yasm nasm zip make pkg-config clang gtk3 xdotool libxcb libxfixes alsa-lib pipewire
-```
+## Project layout
 
-### Install vcpkg
+| Path | Role |
+| --- | --- |
+| `src/direct_ip.rs` | NIC inventory, allowlist validation, fingerprint/TOFU, trusted peers, recent list, firewall helper |
+| `src/flutter_ffi.rs` | Functions exposed to the Flutter UI |
+| `src/rendezvous_mediator.rs` | Fixed-port direct listener and startup firewall check |
+| `src/server/connection.rs` | Inbound allowlist enforcement, identity pinning, trust recording |
+| `flutter/lib/desktop/pages/scanrdp_home_page.dart` | ScanRDP home page |
+| `flutter/assets/icon.svg`, `res/` | Title-bar icon, app icons, logo and banners |
+| `libs/portable/` | Single-file packer and Brotli payload generator |
+| `build.py` | Build and packaging entry point |
+| `libs/hbb_common/`, `libs/base/`, `libs/scrap/`, `libs/enigo/`, `libs/clipboard/` | Shared upstream Rust components |
 
-```sh
-git clone https://github.com/microsoft/vcpkg
-cd vcpkg
-git checkout 2023.04.15
-cd ..
-vcpkg/bootstrap-vcpkg.sh
-export VCPKG_ROOT=$HOME/vcpkg
-vcpkg/vcpkg install libvpx libyuv opus aom
-```
+The Cargo package and some internal paths still use the upstream `rustdesk`
+names for compatibility. The published Windows executable, UI, icons, and
+firewall rule use the ScanRDP name.
 
-### Fix libvpx (For Fedora)
+## License and credits
 
-```sh
-cd vcpkg/buildtrees/libvpx/src
-cd *
-./configure
-sed -i 's/CFLAGS+=-I/CFLAGS+=-fPIC -I/g' Makefile
-sed -i 's/CXXFLAGS+=-I/CXXFLAGS+=-fPIC -I/g' Makefile
-make
-cp libvpx.a $HOME/vcpkg/installed/x64-linux/lib/
-cd
-```
-
-### Build
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source $HOME/.cargo/env
-git clone --recurse-submodules https://github.com/rustdesk/rustdesk
-cd rustdesk
-mkdir -p target/debug
-wget https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.lnx/x64/libsciter-gtk.so
-mv libsciter-gtk.so target/debug
-VCPKG_ROOT=$HOME/vcpkg cargo run
-```
-
-## How to build with Docker
-
-Begin by cloning the repository and building the Docker container:
-
-```sh
-git clone https://github.com/rustdesk/rustdesk
-cd rustdesk
-git submodule update --init --recursive
-docker build -t "rustdesk-builder" .
-```
-
-Then, each time you need to build the application, run the following command:
-
-```sh
-docker run --rm -it -v $PWD:/home/user/rustdesk -v rustdesk-git-cache:/home/user/.cargo/git -v rustdesk-registry-cache:/home/user/.cargo/registry -e PUID="$(id -u)" -e PGID="$(id -g)" rustdesk-builder
-```
-
-Note that the first build may take longer before dependencies are cached, subsequent builds will be faster. Additionally, if you need to specify different arguments to the build command, you may do so at the end of the command in the `<OPTIONAL-ARGS>` position. For instance, if you wanted to build an optimized release version, you would run the command above followed by `--release`. The resulting executable will be available in the target folder on your system, and can be run with:
-
-```sh
-target/debug/rustdesk
-```
-
-Or, if you're running a release executable:
-
-```sh
-target/release/rustdesk
-```
-
-Please ensure that you run these commands from the root of the RustDesk repository, or the application may not find the required resources. Also note that other cargo subcommands such as `install` or `run` are not currently supported via this method as they would install or run the program inside the container instead of the host.
-
-## File Structure
-
-- **[libs/hbb_common](https://github.com/rustdesk/hbb_common)**: config, tcp/udp wrapper, and some other utility functions shared with the server
-- **[libs/base](https://github.com/rustdesk/rustdesk/tree/master/libs/base)**: protobuf, fs functions for file transfer, keyboard and platform code used only by this app
-- **[libs/scrap](https://github.com/rustdesk/rustdesk/tree/master/libs/scrap)**: screen capture and video codecs
-- **[libs/enigo](https://github.com/rustdesk/rustdesk/tree/master/libs/enigo)**: platform specific keyboard/mouse control
-- **[libs/clipboard](https://github.com/rustdesk/rustdesk/tree/master/libs/clipboard)**: file copy and paste implementation for Windows, Linux, macOS.
-- **[src/ui](https://github.com/rustdesk/rustdesk/tree/master/src/ui)**: obsolete Sciter UI (deprecated)
-- **[src/server](https://github.com/rustdesk/rustdesk/tree/master/src/server)**: audio/clipboard/input/video services, and network connections
-- **[src/client.rs](https://github.com/rustdesk/rustdesk/tree/master/src/client.rs)**: start a peer connection
-- **[src/rendezvous_mediator.rs](https://github.com/rustdesk/rustdesk/tree/master/src/rendezvous_mediator.rs)**: Communicate with [rustdesk-server](https://github.com/rustdesk/rustdesk-server), wait for remote direct (TCP hole punching) or relayed connection
-- **[src/platform](https://github.com/rustdesk/rustdesk/tree/master/src/platform)**: platform specific code
-- **[flutter](https://github.com/rustdesk/rustdesk/tree/master/flutter)**: Flutter code for desktop and mobile
-
-## Screenshots
-
-![Connection Manager](https://github.com/rustdesk/rustdesk/assets/28412477/db82d4e7-c4bc-4823-8e6f-6af7eadf7651)
-
-![Connected to a Windows PC](https://github.com/rustdesk/rustdesk/assets/28412477/9baa91e9-3362-4d06-aa1a-7518edcbd7ea)
-
-![File Transfer](https://github.com/rustdesk/rustdesk/assets/28412477/39511ad3-aa9a-4f8c-8947-1cce286a46ad)
-
-![TCP Tunneling](https://github.com/rustdesk/rustdesk/assets/28412477/78e8708f-e87e-4570-8373-1360033ea6c5)
-
+ScanRDP is distributed under the **GNU Affero General Public License v3.0**
+(see `LICENCE`). It is based on the open-source RustDesk project; all upstream
+authors and contributors are credited. ScanRDP is not affiliated with or
+endorsed by the upstream RustDesk project.

@@ -1,32 +1,43 @@
-# 为RustDesk做贡献
+# 为 ScanRDP 做贡献
 
-Rust欢迎每一位贡献者，如果您有意向为我们做出贡献，请遵循以下指南：
+感谢参与 ScanRDP 的维护与改进。本仓库是 `scanrdp/0.1.0` 分支：桌面默认是直连 IP 首页，Rust 引擎和公共库继承自 RustDesk。
 
-## 贡献方式
+## 开始前
 
-对 RustDesk 或其依赖项的贡献需要通过 GitHub 的 Pull Request (PR) 的形式提交。每个 PR 都会由核心贡献者（即有权限合并代码的人）进行审核，审核通过后代码会合并到主分支，或者您会收到需要修改的反馈。所有贡献者，包括核心贡献者，提交的代码都应遵循此流程。
+- 阅读 [AGENTS.md](../AGENTS.md)，其中包含 ScanRDP 约束、Rust / Tokio 规则、Flutter 桥规则以及回归面检查要求。
+- 阅读 [`.github/pull_request_template.md`](../.github/pull_request_template.md)。
+- 涉及行为修改时，先在当前分支复现问题，并说明修改前后用户看到的变化。
+- 涉及界面修改时，请附截图或短视频。涉及 Windows 外壳行为（防火墙、UAC、托盘、安装器）时，请说明测试使用的账户类型和提权状态。
 
-如果您希望处理某个问题，请先在对应的 GitHub issue 下发表评论，声明您将处理该问题，以避免该问题被多位贡献者重复处理。
+## 分支与提交
 
-## PR 注意事项
+- 从 `scanrdp/0.1.0` 分支创建工作分支；必要时在提交 PR 前 rebase 到该分支。
+- 提交尽量小，且每个 commit 都应能独立编译并通过测试。
+- 使用 `git commit -s` 添加 Signed-off-by，表示您同意开发者证书来源声明
+  (https://developercertificate.org) 和项目[许可证](../LICENCE)。
+- 除非改动本身针对生成物，否则不要提交生成文件。特别是
+  `flutter/lib/generated_bridge.dart`、`src/bridge_generated.rs`、
+  `src/bridge_generated.io.rs` 由 CI 生成；新增 FFI 函数时按 `AGENTS.md`
+  的说明手写 Dart wrapper。
 
-- 从 master 分支创建一个新的分支，并在提交PR之前，如果需要，将您的分支 变基(rebase) 到最新的 master 分支。如果您的分支无法顺利合并到 master 分支，您可能会被要求更新您的代码。
+## 测试
 
-- 每次提交的改动应该尽可能少，并且要保证每次提交的代码都是正确的（即每个 commit 都应能成功编译并通过测试）。
+- Rust 单元测试：`cargo test --lib`。
+- Dart 测试：`cd flutter && flutter test`。
+- Windows 桌面构建与单文件打包：
+  ```powershell
+  python build.py --flutter
+  ```
+- 直连 IP 相关改动至少验证：本机 IPv4 列表顺序、输入 IP 连接、对端指纹显示、
+  已信任主控端撤销、最近连接点击重连、允许网段编辑、防火墙检测按钮。
+- 请不要把允许网段校验和防火墙规则创建/删除混在一起；两者是本分支明确分离的策略层。
 
-- 每个提交都应附有开发者证书签名(https://developercertificate.org), 表明您（以及您的雇主，若适用）同意遵守项目[许可证条款](../LICENCE)。在使用 git 提交代码时，可以通过在 `git commit` 时使用 `-s` 选项加入签名
+## Pull Request
 
-- 如果您的 PR 未被及时审核，或需要指定的人员进行审核，您可以通过在 PR 或评论中 @ 提到相关审核者，以及发送[电子邮件](mailto:info@rustdesk.com)的方式请求审核。
-
-- 请为修复的 bug 或新增的功能添加相应的测试用例。
-
-有关具体的 git 使用说明，请参考[GitHub workflow 101](https://github.com/servo/servo/wiki/GitHub-workflow).
+- 标题说明用户可见变化，正文说明动机、实现范围、验证方式、已知限制。
+- 列出所有被修改的既有运行时路径，以及为什么这些修改不可避免。
+- 文档或纯翻译改动可以省略实机测试截图，但仍需说明校验方式。
 
 ## 行为准则
 
-请遵守项目的[贡献者公约行为准则](./CODE_OF_CONDUCT-ZH.md)。
-
-
-## 沟通渠道
-
-RustDesk 的贡献者主要通过 [Discord](https://discord.gg/nDceKgxnkV) 进行交流。
+请遵守项目的[贡献者公约行为准则](CODE_OF_CONDUCT-ZH.md)。

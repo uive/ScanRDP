@@ -1,233 +1,161 @@
 <p align="center">
-  <img src="../res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
-  <a href="#免费的公共服务器">服务器</a> •
-  <a href="#基本构建步骤">编译</a> •
-  <a href="#使用-Docker-编译">Docker</a> •
-  <a href="#文件结构">结构</a> •
-  <a href="#截图">截图</a><br>
-  [<a href="../README.md">English</a>] | [<a href="README-UA.md">Українська</a>] | [<a href="README-CS.md">česky</a>] | [<a href="README-HU.md">Magyar</a>] | [<a href="README-ES.md">Español</a>] | [<a href="README-FA.md">فارسی</a>] | [<a href="README-FR.md">Français</a>] | [<a href="README-DE.md">Deutsch</a>] | [<a href="README-PL.md">Polski</a>] | [<a href="README-ID.md">Indonesian</a>] | [<a href="README-FI.md">Suomi</a>] | [<a href="README-ML.md">മലയാളം</a>] | [<a href="README-JP.md">日本語</a>] | [<a href="README-NL.md">Nederlands</a>] | [<a href="README-IT.md">Italiano</a>] | [<a href="README-RU.md">Русский</a>] | [<a href="README-PTBR.md">Português (Brasil)</a>] | [<a href="README-EO.md">Esperanto</a>] | [<a href="README-KR.md">한국어</a>] | [<a href="README-AR.md">العربي</a>] | [<a href="README-VN.md">Tiếng Việt</a>] | [<a href="README-GR.md">Ελληνικά</a>]<br>
+  <img src="../res/logo-header.svg" alt="ScanRDP" width="420"><br>
+  <strong>面向局域网直连 IP 的远程桌面工具。</strong>
 </p>
 
-> [!CAUTION]
-> **免责声明:** <br>
-> RustDesk 的开发人员不纵容或支持任何不道德或非法的软件使用行为。滥用行为，例如未经授权的访问、控制或侵犯隐私，严格违反我们的准则。作者对应用程序的任何滥用行为概不负责。
+<p align="center">
+  <a href="#功能">功能</a> •
+  <a href="#快速开始">快速开始</a> •
+  <a href="#安全模型">安全模型</a> •
+  <a href="#单文件版与安装版">单文件版与安装版</a> •
+  <a href="#从源码构建">构建</a> •
+  <a href="#项目结构">结构</a><br>
+  [English](../README.md) | [中文]
+</p>
 
-与我们交流: [知乎](https://www.zhihu.com/people/rustdesk) | [Discord](https://discord.gg/nDceKgxnkV) | [Reddit](https://www.reddit.com/r/rustdesk) | [YouTube](https://www.youtube.com/@rustdesk)
+> [!IMPORTANT]
+> ScanRDP 仅用于授权范围内的设备管理与维护。未经授权访问、控制他人设备或侵犯隐私的行为不在支持范围内。
 
-[![RustDesk Server Pro](https://img.shields.io/badge/RustDesk%20Server%20Pro-%E9%AB%98%E7%BA%A7%E5%8A%9F%E8%83%BD-blue)](https://rustdesk.com/pricing.html)
+## ScanRDP 是什么？
 
-远程桌面软件，开箱即用，无需任何配置。您完全掌控数据，不用担心安全问题。您可以使用我们的注册/中继服务器，
-或者[自己设置](https://rustdesk.com/server)，
-亦或者[开发您的版本](https://github.com/rustdesk/rustdesk-server-demo)。
+ScanRDP 是 RustDesk 的 Windows 优先分支，当前版本为 **0.1.0**。它保留了成熟的 Rust 远程桌面内核和 Flutter 界面，但把默认首页替换成更小的直连 IP 工作流：
 
-![image](https://user-images.githubusercontent.com/71636191/171661982-430285f0-2e12-4b1d-9957-4a58e375304d.png)
+- 显示本机 IPv4 地址，物理网卡优先；
+- 直接输入 IPv4 地址连接对端，无需 ID、注册服务器或中继；
+- 通过短指纹核对对端身份；
+- 管理已信任主控端和最近连接；
+- 自动检测并修复直连所需的防火墙规则；
+- 可打包为单文件 `ScanRDP-<版本>.exe`。
 
-RustDesk 期待各位的贡献. 如何参与开发? 详情请看 [CONTRIBUTING-ZH.md](CONTRIBUTING-ZH.md).
+仓库中仍保留上游的 ID / 注册 / 中继代码，但 ScanRDP 自定义首页才是当前分支的默认桌面体验。本文描述的是本分支已实现的功能，而不是上游 RustDesk 的通用说明。
 
-[**FAQ**](https://github.com/rustdesk/rustdesk/wiki/FAQ)
+## 功能
 
-[**BINARY DOWNLOAD**](https://github.com/rustdesk/rustdesk/releases)
+### 直连 IP
 
-[**NIGHTLY BUILD**](https://github.com/rustdesk/rustdesk/releases/tag/nightly)
+- **固定端口：** 监听 TCP **929**，端口不在界面显示，0.1.0 中不可配置。
+- **纯 IPv4 目标：** 在 **连接到** 输入框填写被控端地址并点击 **连接**；最近连接条目可直接点击。
+- **接入开关：** **允许接入** 控制是否启动直连监听。
+- **托盘行为：** 点击窗口关闭按钮会隐藏到系统托盘，只有在托盘菜单中退出才结束进程。
 
-[<img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png"
-    alt="Get it on F-Droid"
-    height="80">](https://f-droid.org/en/packages/com.carriez.flutter_hbb)
+### 本机地址识别
 
-## 依赖
+**本机地址** 显示可用 IPv4，自动跳过回环、未指定地址和 APIPA（`169.254.*.*`）。Windows 上地址枚举使用 `GetAdaptersAddresses`，不再调用 `default_net` 的网关 `SendARP` 探测，避免不可达网关导致界面卡顿数秒。
 
-桌面版本使用 Flutter 或 Sciter（已弃用）作为 GUI，本教程仅适用于 Sciter，因为它更简单且更易于上手。查看我们的[CI](https://github.com/rustdesk/rustdesk/blob/master/.github/workflows/flutter-build.yml)以构建 Flutter 版本。
+网卡不会隐藏，只会排序：
 
-请自行下载Sciter动态库。
+1. 以太网和 802.11 类型优先；
+2. 名称或描述含 Hyper-V、VMware、VirtualBox、WSL、Docker、VPN、TAP/TUN、网桥等虚拟标识的网卡靠后；
+3. 其余按 Intel、Realtek、Qualcomm、MediaTek、Ethernet、WLAN、Wi-Fi、有线 / 无线等厂商或介质关键词识别。
 
-[Windows](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.win/x64/sciter.dll) |
-[Linux](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.lnx/x64/libsciter-gtk.so) |
-[macOS](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.osx/libsciter.dylib)
+无法识别的网卡排在物理网卡之后，但仍会列出，因为它们在某些网络里是有效路由。
 
-## 基本构建步骤
+### 对端身份与信任
 
-- 请准备好 Rust 开发环境和 C++ 编译环境
+- 每个直连对端在会话前会发送带签名的身份消息。
+- 首次连接时固定对端公钥（**TOFU**，首次使用即信任），并以短指纹显示在圆角框中。
+- 同一 IP 的指纹发生变化时连接会被拒绝，需要撤销旧信任后重新接受新身份。
+- **已信任的主控端** 显示本机接受过的控制端。每行第一行为 `IP + 指纹`，第二行是对端自报 ID；可逐条撤销信任。
+- **最近的连接** 最多保留 10 条，包含方向和记录到的对端指纹。`未记录指纹` 表示对端尚未发送身份信息，不代表连接失败。
 
-- 安装 [vcpkg](https://github.com/microsoft/vcpkg), 正确设置 `VCPKG_ROOT` 环境变量
+### 允许网段与防火墙
 
-  - Windows: vcpkg install libvpx:x64-windows-static libyuv:x64-windows-static opus:x64-windows-static aom:x64-windows-static
-  - Linux/macOS: vcpkg install libvpx libyuv opus aom
+允许网段和操作系统防火墙是两层独立策略：
 
-- 运行 `cargo run`
+| 层 | 作用 | 状态 |
+| --- | --- | --- |
+| Windows 防火墙规则 `ScanRDP-Direct-IP` | 放通入站 **TCP 929**，来源 **Any** | 仅在缺失或未确认时创建 / 修复 |
+| 程序内 `whitelist` 选项 | 判断哪些来源 IP 可以建立会话 | 默认 `0.0.0.0/0`；支持逗号分隔 IPv4 / CIDR；界面可编辑 |
 
-## [构建](https://rustdesk.com/docs/en/dev/build/)
+修改 **允许网段** 只写入程序内选项，不会改写防火墙规则。防火墙规则故意保持 `Any / TCP 929`，因为真正的访问控制由 `Connection::check_whitelist()` 在拿到 socket 地址后执行。
 
-## 在 Linux 上编译
+直连监听首次成功启动，或从未确认过规则时，ScanRDP 会检查规则。缺失时通过提权的 PowerShell helper 创建，并把结果写入临时文件供非提权父进程读取。已有可用规则会保留；只有在确认已有好规则后才会清理重复项。**检测** 按钮会强制重新检查，并返回 `已开放`、`已自动创建` 或 `创建失败`。
 
-### Ubuntu 18 (Debian 10)
+## 快速开始
 
-```sh
-sudo apt install -y zip g++ gcc git curl wget nasm yasm libgtk-3-dev clang libxcb-randr0-dev libxdo-dev \
-        libxfixes-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev libpulse-dev cmake make \
-        libclang-dev ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+1. 获取 `ScanRDP-0.1.0.exe`（或按下方命令自行构建）并运行。单文件程序会把内置负载解压到 `%LOCALAPPDATA%\scanrdp`，然后启动 `ScanRDP.exe`。
+2. 在被控机器上打开 **允许接入**。
+3. 查看 **连接安全** 中的盾牌状态；如果未开放，点击 **检测**，系统弹出提权提示时确认。
+4. 从 **本机地址** 读取该机器的 IPv4 地址。
+5. 在控制端机器的 **连接到** 输入框填写该地址，点击 **连接**，按正常会话流程完成授权并核对对端指纹。
+
+请只在授权的网络和设备上使用。
+
+## 安全模型
+
+- 会话使用继承自上游的加密传输与认证逻辑。
+- 直连对端身份来自长期签名密钥；短指纹用于人工比对和 TOFU 固定。
+- 被接受的控制端会记录 IP、对端 ID、硬件 ID 和身份指纹。撤销后会删除快捷信任，下次连接需要重新接受。
+- 程序内允许网段在每次入站连接时校验。默认 `0.0.0.0/0` 是便于使用的起点，不是单独的安全边界；受控环境建议收窄。
+- 防火墙规则只是系统级端口开关，不负责身份或网段策略。它固定为 `Any / TCP 929`，因此修改允许网段不会把端口意外关闭。
+
+## 单文件版与安装版
+
+|  | 单文件便携版（当前默认） | 安装版 |
+| --- | --- | --- |
+| 产物 | `ScanRDP-<版本>.exe` | 以 `--install` 启动的安装流程 |
+| 行为 | 把 Release 目录用 Brotli 压缩进 `data.bin`，嵌入小体积 packer，运行时解压并启动 `ScanRDP.exe` | 走上游安装流程，包含快捷方式和卸载支持 |
+| 释放 / 安装位置 | 默认 `%LOCALAPPDATA%\scanrdp` | 由安装器决定 |
+| 开始菜单 / 卸载入口 | 无 | 有 |
+| 更新行为 | 内嵌构建时间戳变化时重新解压，并移除包中已删除的文件 | 由安装器管理 |
+| 触发方式 | 普通双击 | `--install`，或 packer 文件名以 `install.exe` 结尾 |
+
+`build.py` 故意把便携产物命名为 `ScanRDP-<版本>.exe`。如果 packer 文件叫 `install.exe`，同一个程序会进入安装流程，而不是便携解压流程。
+
+## 从源码构建
+
+Windows 构建前置条件：
+
+- Rust 1.75+，Visual Studio C++ 构建工具和 Windows SDK；
+- 兼容 Dart 3.1+ 的 Flutter SDK；
+- Python 3 和 `pip`；
+- 已设置 `VCPKG_ROOT` 的 vcpkg，并安装目标 triplet 对应的 `libvpx`、`libyuv`、`opus`、`aom`。
+
+在仓库根目录执行：
+
+```powershell
+git clone https://github.com/uive/ScanRDP.git
+cd ScanRDP
+python build.py --flutter
 ```
 
-### openSUSE Tumbleweed 
+脚本会依次构建 Rust 库、Flutter Windows runner、复制虚拟显示辅助库、压缩 Release 目录、构建便携 packer，并输出：
 
-```sh
-sudo zypper install gcc-c++ git curl wget nasm yasm gcc gtk3-devel clang libxcb-devel libXfixes-devel cmake alsa-lib-devel gstreamer-devel gstreamer-plugins-base-devel xdotool-devel
+```text
+ScanRDP-0.1.0.exe
 ```
 
-### Fedora 28 (CentOS 8)
+其它常用命令：
 
-```sh
-sudo yum -y install gcc-c++ git curl wget nasm yasm gcc gtk3-devel clang libxcb-devel libxdo-devel libXfixes-devel pulseaudio-libs-devel cmake alsa-lib-devel
+```powershell
+# 只保留 Release 目录，不生成自解压包
+python build.py --flutter --skip-portable-pack
+
+# 复用已有 Flutter 构建，只刷新打包
+python build.py --flutter --skip-cargo
+
+# 查看给定参数会选择的 cargo feature
+python build.py --flutter --print-features
 ```
 
-### Arch (Manjaro)
+packer 的资源编译器通过扫描已安装的 Windows Kits 目录查找。SDK 位于非标准路径时，可设置 `WINRES_RC_DIR` 指向包含 `rc.exe` 的目录。
 
-```sh
-sudo pacman -Syu --needed unzip git cmake gcc curl wget yasm nasm zip make pkg-config clang gtk3 xdotool libxcb libxfixes alsa-lib pipewire
-```
+## 项目结构
 
-### 安装 vcpkg
+| 路径 | 作用 |
+| --- | --- |
+| `src/direct_ip.rs` | 网卡枚举、允许网段校验、指纹 / TOFU、信任列表、最近连接、防火墙 helper |
+| `src/flutter_ffi.rs` | 暴露给 Flutter 界面的 FFI 函数 |
+| `src/rendezvous_mediator.rs` | 固定端口直连监听与启动防火墙检查 |
+| `src/server/connection.rs` | 入站允许网段校验、身份固定、信任记录 |
+| `flutter/lib/desktop/pages/scanrdp_home_page.dart` | ScanRDP 首页 |
+| `flutter/assets/icon.svg`、`res/` | 标题栏图标、应用图标、logo 和横幅 |
+| `libs/portable/` | 单文件 packer 与 Brotli 负载生成器 |
+| `build.py` | 构建与打包入口 |
+| `libs/hbb_common/`、`libs/base/`、`libs/scrap/`、`libs/enigo/`、`libs/clipboard/` | 继承自上游的 Rust 公共组件 |
 
-```sh
-git clone https://github.com/microsoft/vcpkg
-cd vcpkg
-git checkout 2023.04.15
-cd ..
-vcpkg/bootstrap-vcpkg.sh
-export VCPKG_ROOT=$HOME/vcpkg
-vcpkg/vcpkg install libvpx libyuv opus aom
-```
+Cargo 包名和部分内部路径仍沿用上游的 `rustdesk` 命名，以保持兼容。发布的 Windows 可执行文件、界面、图标和防火墙规则均使用 ScanRDP 名称。
 
-### 修复 libvpx (仅仅针对 Fedora)
+## 许可与致谢
 
-```sh
-cd vcpkg/buildtrees/libvpx/src
-cd *
-./configure
-sed -i 's/CFLAGS+=-I/CFLAGS+=-fPIC -I/g' Makefile
-sed -i 's/CXXFLAGS+=-I/CXXFLAGS+=-fPIC -I/g' Makefile
-make
-cp libvpx.a $HOME/vcpkg/installed/x64-linux/lib/
-cd
-```
-
-### 构建
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source $HOME/.cargo/env
-git clone https://github.com/rustdesk/rustdesk
-cd rustdesk
-mkdir -p target/debug
-wget https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.lnx/x64/libsciter-gtk.so
-mv libsciter-gtk.so target/debug
-VCPKG_ROOT=$HOME/vcpkg cargo run
-```
-
-## 使用 Docker 编译
-
-克隆版本库并构建 Docker 容器:
-
-```sh
-git clone https://github.com/rustdesk/rustdesk # 克隆Github存储库
-cd rustdesk # 进入文件夹
-docker build -t "rustdesk-builder" . # 构建容器
-```
-
-请注意：
-* 针对国内网络访问问题，可以做以下几点优化：  
-   1. Dockerfile 中修改系统的源到国内镜像
-      ```
-      在Dockerfile的RUN apt update之前插入两行：
-   
-      RUN sed -i "s|deb.debian.org|mirrors.aliyun.com|g" /etc/apt/sources.list && \
-          sed -i "s|security.debian.org|mirrors.aliyun.com|g" /etc/apt/sources.list
-      ```
-
-   2. 修改容器系统中的 cargo 源，在`RUN ./rustup.sh -y`后插入下面代码：
-
-      ```
-      RUN echo '[source.crates-io]' > ~/.cargo/config \
-       && echo 'registry = "https://github.com/rust-lang/crates.io-index"'  >> ~/.cargo/config \
-       && echo '# 替换成你偏好的镜像源'  >> ~/.cargo/config \
-       && echo "replace-with = 'sjtu'"  >> ~/.cargo/config \
-       && echo '# 上海交通大学'   >> ~/.cargo/config \
-       && echo '[source.sjtu]'   >> ~/.cargo/config \
-       && echo 'registry = "https://mirrors.sjtug.sjtu.edu.cn/git/crates.io-index"'  >> ~/.cargo/config \
-       && echo '' >> ~/.cargo/config
-      ```
-
-   3. Dockerfile 中加入代理的 env
-
-      ```
-      在User root后插入两行
-
-      ENV http_proxy=http://host:port
-      ENV https_proxy=http://host:port
-      ```
-
-   4. docker build 命令后面加上 proxy 参数
-
-      ```
-      docker build -t "rustdesk-builder" . --build-arg http_proxy=http://host:port --build-arg https_proxy=http://host:port
-      ```
-
-### 构建 RustDesk 程序
-
-然后, 每次需要构建应用程序时, 运行以下命令:
-
-```sh
-docker run --rm -it -v $PWD:/home/user/rustdesk -v rustdesk-git-cache:/home/user/.cargo/git -v rustdesk-registry-cache:/home/user/.cargo/registry -e PUID="$(id -u)" -e PGID="$(id -g)" rustdesk-builder
-```
-
-请注意:  
-* 因为需要缓存依赖项，首次构建一般很慢（国内网络会经常出现拉取失败，可以多试几次）。  
-* 如果您需要添加不同的构建参数，可以在指令末尾的`<OPTIONAL-ARGS>` 位置进行修改。例如构建一个"Release"版本，在指令后面加上` --release`即可。
-* 如果出现以下的提示，则是无权限问题，可以尝试把`-e PUID="$(id -u)" -e PGID="$(id -g)"`参数去掉。
-   ```
-   usermod: user user is currently used by process 1
-   groupmod: Permission denied.
-   groupmod: cannot lock /etc/group; try again later.
-   ```
-   > **原因：** 容器的 entrypoint 脚本会检测 UID 和 GID，在度判和给定的环境变量的不一致时，会强行修改 user 的 UID 和 GID 并重新运行。但在重启后读不到环境中的 UID 和 GID，然后再次进入判错重启环节
-
-
-### 运行 RustDesk 程序
-
-生成的可执行程序在 target 目录下，可直接通过指令运行调试 (Debug) 版本的 RustDesk:
-```sh
-target/debug/rustdesk
-```
-
-或者您想运行发行 (Release) 版本:
-
-```sh
-target/release/rustdesk
-```
-
-请注意：
-* 请保证您运行的目录是在 RustDesk 库的根目录内，否则软件会读不到文件。
-* `install`、`run`等 Cargo 的子指令在容器内不可用，宿主机才行。
-
-## 文件结构
-
-- **[libs/hbb_common](https://github.com/rustdesk/hbb_common)**: 视频编解码, 配置, tcp/udp 封装, 以及其他与服务端共享的实用函数
-- **[libs/base](https://github.com/rustdesk/rustdesk/tree/master/libs/base)**: 仅供本应用使用的 protobuf, 文件传输相关文件系统操作函数, 键盘及平台相关代码
-- **[libs/scrap](https://github.com/rustdesk/rustdesk/tree/master/libs/scrap)**: 屏幕截取
-- **[libs/enigo](https://github.com/rustdesk/rustdesk/tree/master/libs/enigo)**: 平台相关的鼠标键盘输入
-- **[libs/clipboard](https://github.com/rustdesk/rustdesk/tree/master/libs/clipboard)**: Windows、Linux、macOS 的文件复制和粘贴实现
-- **[src/ui](https://github.com/rustdesk/rustdesk/tree/master/src/ui)**: 过时的 Sciter UI（已弃用）
-- **[src/server](https://github.com/rustdesk/rustdesk/tree/master/src/server)**: 被控端服务音频、剪切板、输入、视频服务、网络连接的实现
-- **[src/client.rs](https://github.com/rustdesk/rustdesk/tree/master/src/client.rs)**: 控制端
-- **[src/rendezvous_mediator.rs](https://github.com/rustdesk/rustdesk/tree/master/src/rendezvous_mediator.rs)**: 与[rustdesk-server](https://github.com/rustdesk/rustdesk-server)保持UDP通讯, 等待远程连接（通过打洞直连或者中继）
-- **[src/platform](https://github.com/rustdesk/rustdesk/tree/master/src/platform)**: 平台服务相关代码
-- **[flutter](https://github.com/rustdesk/rustdesk/tree/master/flutter)**: 适用于桌面和移动设备的 Flutter 代码
-
-## 截图
-
-![image](https://user-images.githubusercontent.com/71636191/113112362-ae4deb80-923b-11eb-957d-ff88daad4f06.png)
-
-![image](https://user-images.githubusercontent.com/71636191/113112619-f705a480-923b-11eb-911d-97e984ef52b6.png)
-
-![image](https://user-images.githubusercontent.com/71636191/113112857-3fbd5d80-923c-11eb-9836-768325faf906.png)
-
-![image](https://user-images.githubusercontent.com/71636191/135385039-38fdbd72-379a-422d-b97f-33df71fb1cec.png)
+ScanRDP 使用 **GNU Affero General Public License v3.0**（见 `LICENCE`）。项目基于开源 RustDesk，版权归上游作者及贡献者所有。ScanRDP 与上游 RustDesk 项目无关联，也未获得其背书。
