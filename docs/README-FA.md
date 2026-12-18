@@ -1,6 +1,6 @@
 # ScanRDP — Persian
 
-> این صفحه هنوز برای ScanRDP 0.1.0 بهروز نشده است. This page still describes the original upstream product and must not be
+> این صفحه هنوز برای ScanRDP 0.1.1 بهروز نشده است. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

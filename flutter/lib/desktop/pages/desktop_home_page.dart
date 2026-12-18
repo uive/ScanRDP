@@ -58,7 +58,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    // ScanRDP 0.1.0: no native "your desktop" ID / one-time-password left
+    // ScanRDP 0.1.1: no native "your desktop" ID / one-time-password left
     // pane. The direct-IP home page is the whole window content.
     return buildRightPane(context);
   }
@@ -709,7 +709,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
-    // ScanRDP 0.1.0: the stock 1s ID/password/error poll rebuilt the entire
+    // ScanRDP 0.1.1: the stock 1s ID/password/error poll rebuilt the entire
     // subtree each second and fetched the RustDesk ID over FFI. Neither the ID
     // panel nor the service-status widgets exist in this build, so it is
     // disabled; the code is kept behind a dart-define for upstream merges.

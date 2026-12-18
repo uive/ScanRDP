@@ -4,7 +4,7 @@ project(scanrdp LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-# ScanRDP 0.1.0: the process is ScanRDP.exe (was rustdesk.exe).
+# ScanRDP 0.1.1: the process is ScanRDP.exe (was rustdesk.exe).
 set(BINARY_NAME "ScanRDP")
 
 # Explicitly opt into modern CMake behaviors to avoid warnings with recent

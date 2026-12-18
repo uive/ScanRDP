@@ -1,6 +1,6 @@
 # ScanRDP — French
 
-> Cette page n'a pas encore été mise à jour pour ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Cette page n'a pas encore été mise à jour pour ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

@@ -1371,6 +1371,14 @@ Widget msgboxContent(String type, String title, String text) {
     return text;
   }
 
+  // Rust keeps the internal `Connection Error` title so existing retry and
+  // audit logic keeps working. Direct-IP failures carry this type and already
+  // provide localized text without the internal port, so the dialog must not
+  // translate or expose either internal value again.
+  final directIpError = type == 'scanrdp-direct-ip-error';
+  final displayTitle = directIpError ? '连接失败' : translate(title);
+  final displayText = directIpError ? text : translateText(text);
+
   return Row(
     children: [
       msgboxIcon(type),
@@ -1379,10 +1387,10 @@ Widget msgboxContent(String type, String title, String text) {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              translate(title),
+              displayTitle,
               style: TextStyle(fontSize: 21),
             ).marginOnly(bottom: 10),
-            createDialogContent(translateText(text)),
+            createDialogContent(displayText),
           ],
         ),
       ),
@@ -1776,7 +1784,7 @@ String get windowFramePrefix =>
 
 typedef WindowKey = ({WindowType type, int? windowId});
 
-LastWindowPosition? _lastWindowPosition = null;
+LastWindowPosition? _lastWindowPosition;
 final Debouncer _saveWindowDebounce = Debouncer(delay: Duration(seconds: 1));
 
 /// Save window position and size on exit
@@ -2362,35 +2370,40 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newFileTransfer(id!,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.viewCamera:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newViewCamera(id!,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.portForward:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newPortForward(id!, false,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.rdp:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newPortForward(id!, true,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.terminal:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newTerminal(id!,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
     }
@@ -2507,20 +2520,28 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     if (command == '--file-transfer') {
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isFileTransfer: true, forceRelay: forceRelay, password: password);
+          isFileTransfer: true,
+          forceRelay: forceRelay,
+          password: password);
     } else if (command == '--view-camera') {
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isViewCamera: true, forceRelay: forceRelay, password: password);
+          isViewCamera: true,
+          forceRelay: forceRelay,
+          password: password);
     } else if (command == '--terminal') {
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
+          isTerminal: true,
+          forceRelay: forceRelay,
+          password: password);
     } else if (command == '--terminal-admin') {
       setEnvTerminalAdmin();
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
+          isTerminal: true,
+          forceRelay: forceRelay,
+          password: password);
     } else {
       // Default to remote desktop for '--connect', '--play', or direct connection
       connect(Get.context!, id,

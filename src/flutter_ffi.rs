@@ -1,8 +1,3 @@
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::{
-    keyboard::input_source::{change_input_source, get_cur_session_input_source},
-    trusted_devices::authority,
-};
 #[cfg(target_os = "linux")]
 use crate::platform::linux::is_x11;
 use crate::{
@@ -14,16 +9,18 @@ use crate::{
     input::*,
     ui_interface::{self, *},
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::{
+    keyboard::input_source::{change_input_source, get_cur_session_input_source},
+    trusted_devices::authority,
+};
+use base::{config::keys, fs};
 use flutter_rust_bridge::{StreamSink, SyncReturn};
 use hbb_common::{
     config::{self, LocalConfig, PeerConfig, PeerInfoSerde},
     lazy_static, log,
     rendezvous_proto::ConnType,
     ResultType,
-};
-use base::{
-    config::keys,
-    fs,
 };
 use std::{
     collections::HashMap,
@@ -1182,9 +1179,14 @@ pub fn main_get_lan_peers() -> String {
     serde_json::to_string(&get_lan_peers()).unwrap_or_default()
 }
 
-/// ScanRDP: local IPv4 addresses as a JSON array, physical NICs first.
+/// ScanRDP: local IPv4 addresses, physical NICs first, as a JSON array of
+/// `{"ip":..,"label":..,"physical":..}`.
+///
+/// An adapter that is not operationally up contributes nothing: a NIC with a
+/// static address but no cable keeps reporting that address, and a peer that
+/// dials it waits for a timeout that can never succeed.
 pub fn main_get_local_ipv4_list() -> SyncReturn<String> {
-    SyncReturn(serde_json::to_string(&crate::direct_ip::local_ipv4_sorted()).unwrap_or_default())
+    SyncReturn(serde_json::to_string(&crate::direct_ip::local_ipv4_entries()).unwrap_or_default())
 }
 
 /// ScanRDP: TOFU fingerprint already pinned for a peer IP; empty on first contact.
@@ -3129,8 +3131,7 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        if key == "continue-insecure-connection"
-        {
+        if key == "continue-insecure-connection" {
             s.continue_insecure_connection(value == "Y");
             return;
         }

@@ -653,7 +653,7 @@ class _DesktopTabState extends State<DesktopTab>
                         ),
                         Offstage(
                             offstage: !showTitle,
-                            // ScanRDP 0.1.0: use the real app name from the
+                            // ScanRDP 0.1.1: use the real app name from the
                             // native side instead of the hardcoded "RustDesk".
                             child: Text(
                               getWindowName(),

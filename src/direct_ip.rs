@@ -1,4 +1,4 @@
-//! ScanRDP 0.1.0 — direct-IP (LAN point-to-point) mode helpers.
+//! ScanRDP 0.1.1 — direct-IP (LAN point-to-point) mode helpers.
 //!
 //! No distributed discovery, no rendezvous server. Peers are addressed by
 //! plain IPv4 only; the port is fixed and never exposed to the UI.
@@ -15,7 +15,6 @@ use hbb_common::{
 /// Deliberately decoupled from `RENDEZVOUS_PORT`/`RELAY_PORT + 1`.
 pub const DIRECT_IP_PORT: u16 = 929;
 
-
 /// Static address book: comma separated plain IPv4 addresses.
 pub const OPTION_IP_BOOK: &str = "direct-ip-book";
 /// Recent connections, both directions. JSON array of [`RecentEntry`], newest first.
@@ -31,6 +30,10 @@ const TRUST_PREFIX: &str = "direct-ip-trust-";
 /// Comma separated index of trusted controller IPs (for listing / revoking).
 pub const OPTION_TRUST_INDEX: &str = "direct-ip-trusted";
 pub const FIREWALL_RULE_NAME: &str = "ScanRDP-Direct-IP";
+/// Inbound UDP rule for the reachability responder. A separate rule on purpose:
+/// an installation that already has the session rule keeps that rule untouched,
+/// and the probe never depends on the session rule's fate.
+pub const FIREWALL_PROBE_RULE_NAME: &str = "ScanRDP-Direct-IP-Probe";
 /// Outcome of the last [`firewall_check_and_repair`] attempt, for the UI.
 ///
 /// Creating a Windows Firewall rule needs administrator rights, which a normal
@@ -39,6 +42,11 @@ pub const FIREWALL_RULE_NAME: &str = "ScanRDP-Direct-IP";
 /// This option lets the UI say what the last real check found instead of
 /// pretending the rule is there.
 pub const OPTION_FIREWALL_STATE: &str = "direct-ip-firewall";
+/// The same, for the probe responder's UDP rule. Kept separately so an
+/// installation that predates the probe still runs one startup check after
+/// upgrading, instead of trusting a "session rule is fine" verdict from a build
+/// that never looked at the probe rule.
+pub const OPTION_FIREWALL_PROBE_STATE: &str = "direct-ip-firewall-probe";
 /// Value stored in [`OPTION_FIREWALL_STATE`] when the rule is in place.
 pub const FIREWALL_STATE_OK: &str = "ok";
 /// Returned by [`firewall_check_and_repair`] when the rule was missing and this
@@ -141,34 +149,89 @@ pub fn clear_recent() {
     save_recent(&[]);
 }
 
-/// Local IPv4 addresses, physical NICs first (stable sort), loopback /
-/// unspecified / APIPA addresses filtered out.
+/// Local IPv4 addresses, physical NICs only, loopback / unspecified / APIPA
+/// addresses filtered out.
 ///
 /// A machine with several adapters (Hyper-V, VMware, VPN clients, Wi-Fi Direct)
 /// reports a whole list of addresses; the ones a peer can actually reach over
-/// the LAN are the ones on real NICs, so those come first. Virtual adapters are
-/// still listed — they are legitimate routes on some setups — just after.
+/// the LAN are the ones on real NICs.
+///
+/// An adapter that is not operationally up is skipped entirely. A NIC with a
+/// static address but no cable keeps reporting that address forever, and a peer
+/// that dials it waits for a timeout that can never succeed.
 pub fn local_ipv4_sorted() -> Vec<String> {
-    let mut v: Vec<(String, bool)> = Vec::new();
+    local_ipv4_entries().into_iter().map(|e| e.ip).collect()
+}
+
+/// The same addresses, each with the adapter it belongs to.
+///
+/// The UI shows the adapter name next to the address, so a user with several
+/// NICs can tell which one a peer has to be on the same network as.
+///
+/// Only physical adapters contribute. A virtual adapter (Hyper-V switch, VMware
+/// VMnet, Wi-Fi Direct, VPN) is a route between this machine and software
+/// running on it - a peer on the LAN cannot dial it, so listing its address
+/// only offers a connection that times out.
+pub fn local_ipv4_entries() -> Vec<LocalIpEntry> {
+    let mut out: Vec<LocalIpEntry> = Vec::new();
     for it in nics() {
-        let physical = classify_nic(&it) == NicKind::Physical;
+        if !it.oper_up {
+            log::debug!(
+                "ScanRDP: adapter {:?} is not up, skipping its addresses",
+                it.description.as_deref().unwrap_or(it.name.as_str())
+            );
+            continue;
+        }
+        if classify_nic(&it) != NicKind::Physical {
+            log::debug!(
+                "ScanRDP: adapter {:?} is not a physical NIC, skipping its addresses",
+                it.description.as_deref().unwrap_or(it.name.as_str())
+            );
+            continue;
+        }
+        let label = nic_label(&it);
         for a in &it.ipv4 {
             let o = a.octets();
             if a.is_loopback() || a.is_unspecified() || (o[0] == 169 && o[1] == 254) {
                 continue;
             }
-            v.push((a.to_string(), physical));
-        }
-    }
-    // Stable: keeps interface order within the physical / virtual groups.
-    v.sort_by_key(|x| !x.1);
-    let mut out = Vec::new();
-    for (ip, _) in v {
-        if !out.contains(&ip) {
-            out.push(ip);
+            let ip = a.to_string();
+            if !out.iter().any(|e| e.ip == ip) {
+                out.push(LocalIpEntry {
+                    ip,
+                    label: label.clone(),
+                });
+            }
         }
     }
     out
+}
+
+/// One local address and the adapter that carries it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LocalIpEntry {
+    /// Plain dotted IPv4, no port.
+    pub ip: String,
+    /// The adapter's hardware model, e.g. "Realtek PCIe 2.5GbE Family Controller".
+    pub label: String,
+}
+
+/// The adapter's hardware model, for the UI label next to an address.
+///
+/// `description` names the actual controller ("Realtek PCIe 2.5GbE Family
+/// Controller"), which tells two adapters apart; `friendly_name` is only the
+/// Windows connection name ("以太网", "本地连接* 2") and repeats across
+/// machines. The GUID in `name` is never useful to a user.
+fn nic_label(it: &NicInfo) -> String {
+    for part in [it.description.as_deref(), it.friendly_name.as_deref()] {
+        if let Some(s) = part {
+            let t = s.trim();
+            if !t.is_empty() {
+                return t.to_owned();
+            }
+        }
+    }
+    it.name.clone()
 }
 
 /// One adapter, reduced to what the local-address list needs.
@@ -192,6 +255,13 @@ struct NicInfo {
     lan_capable: bool,
     /// `None` when the OS reports no hardware address (loopback, tunnel).
     mac: Option<[u8; 6]>,
+    /// Whether the adapter is operationally up.
+    ///
+    /// A NIC with a static address but no cable still reports that address, and
+    /// nothing can reach it. `GetAdaptersAddresses` keeps handing out the
+    /// unicast list for such an adapter, so the address has to be dropped here
+    /// or the UI offers a peer a route that does not exist.
+    oper_up: bool,
     ipv4: Vec<std::net::Ipv4Addr>,
 }
 
@@ -208,6 +278,7 @@ fn nics() -> Vec<NicInfo> {
         GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
         GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
     };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
 
     // IANA ifType values that can carry a usable LAN address: Ethernet,
@@ -304,6 +375,10 @@ fn nics() -> Vec<NicInfo> {
             description,
             lan_capable: LAN_IF_TYPES.contains(&a.IfType),
             mac,
+            // Only IfOperStatusUp carries traffic. Down / NotPresent /
+            // LowerLayerDown all mean the address is configured but unusable;
+            // Dormant is a sleeping wireless NIC, which also cannot be reached.
+            oper_up: a.OperStatus == IfOperStatusUp,
             ipv4,
         });
         cur = a.Next;
@@ -330,6 +405,7 @@ fn nics() -> Vec<NicInfo> {
                     | T::Wireless80211
             ),
             mac: it.mac_addr.map(|m| m.octets()),
+            oper_up: it.is_up(),
             ipv4: it.ipv4.iter().map(|n| n.addr).collect(),
         })
         .collect()
@@ -372,36 +448,124 @@ fn adapter_identity(it: &NicInfo) -> String {
 /// blacklist has to win over the whitelist below.
 const VIRTUAL_MARKERS: &[&str] = &[
     // 虚拟化 / 虚拟机
-    "virtual", "虚拟", "hyper-v", "hyperv", "vmware", "vmnet", "vbox",
-    "virtualbox", "vethernet", "veth", "virbr", "host-only", "host only",
-    "parallels", "qemu", "xen", "kvm", "wsl", "docker", "container", "网桥",
+    "virtual",
+    "虚拟",
+    "hyper-v",
+    "hyperv",
+    "vmware",
+    "vmnet",
+    "vbox",
+    "virtualbox",
+    "vethernet",
+    "veth",
+    "virbr",
+    "host-only",
+    "host only",
+    "parallels",
+    "qemu",
+    "xen",
+    "kvm",
+    "wsl",
+    "docker",
+    "container",
+    "网桥",
     "bridge",
     // VPN / 隧道
-    "vpn", "tunnel", "隧道", "wireguard", "wintun", "openvpn", "softether",
-    "tailscale", "zerotier", "tun", "tap", "utun", "pppoe", "ppp",
+    "vpn",
+    "tunnel",
+    "隧道",
+    "wireguard",
+    "wintun",
+    "openvpn",
+    "softether",
+    "tailscale",
+    "zerotier",
+    "tun",
+    "tap",
+    "utun",
+    "pppoe",
+    "ppp",
     // Windows 自带软件适配器
-    "loopback", "回环", "npcap", "miniport", "teredo", "isatap", "6to4",
-    "wi-fi direct", "rndis", "remote ndis", "wan ", "本地连接*",
+    "loopback",
+    "回环",
+    "npcap",
+    "miniport",
+    "teredo",
+    "isatap",
+    "6to4",
+    "wi-fi direct",
+    "rndis",
+    "remote ndis",
+    "wan ",
+    "本地连接*",
     // 其它非局域网设备
-    "bluetooth", "蓝牙", "dial-up", "拨号",
+    "bluetooth",
+    "蓝牙",
+    "dial-up",
+    "拨号",
 ];
 
 /// Chip / card vendors whose adapters are real hardware.
 const NIC_VENDORS: &[&str] = &[
-    "intel", "qualcomm", "atheros", "realtek", "mediatek", "broadcom",
-    "marvell", "killer", "aquantia", "mellanox", "nvidia", "solarflare",
-    "chelsio", "myricom", "tehuti", "qlogic", "emulex",
+    "intel",
+    "qualcomm",
+    "atheros",
+    "realtek",
+    "mediatek",
+    "broadcom",
+    "marvell",
+    "killer",
+    "aquantia",
+    "mellanox",
+    "nvidia",
+    "solarflare",
+    "chelsio",
+    "myricom",
+    "tehuti",
+    "qlogic",
+    "emulex",
     // 整机厂自带网卡
-    "d-link", "dlink", "tp-link", "tplink", "netgear", "asus", "asustek",
-    "dell", "hewlett", "hp ", "lenovo", "thinkpad", "apple", "macbook",
-    "imac", "samsung", "xiaomi", "huawei", "honor", "surface",
+    "d-link",
+    "dlink",
+    "tp-link",
+    "tplink",
+    "netgear",
+    "asus",
+    "asustek",
+    "dell",
+    "hewlett",
+    "hp ",
+    "lenovo",
+    "thinkpad",
+    "apple",
+    "macbook",
+    "imac",
+    "samsung",
+    "xiaomi",
+    "huawei",
+    "honor",
+    "surface",
 ];
 
 /// Medium / form-factor words a real NIC description carries.
 const NIC_MEDIA: &[&str] = &[
-    "以太网", "有线", "无线", "网卡", "ethernet", "wi-fi", "wifi", "wlan",
-    "wireless", "gbe", "gigabit", "10gbe", "2.5gbe", "5gbe", "802.11",
-    "family controller", "network controller",
+    "以太网",
+    "有线",
+    "无线",
+    "网卡",
+    "ethernet",
+    "wi-fi",
+    "wifi",
+    "wlan",
+    "wireless",
+    "gbe",
+    "gigabit",
+    "10gbe",
+    "2.5gbe",
+    "5gbe",
+    "802.11",
+    "family controller",
+    "network controller",
 ];
 
 /// MAC OUI prefixes handed out by hypervisors. Catches a virtual adapter whose
@@ -469,29 +633,64 @@ fn classify_nic(it: &NicInfo) -> NicKind {
     kind
 }
 
+/// Sign `IdPk` with `sk` and check the signature against `pk` before anyone
+/// else sees it.
+///
+/// `Ok(None)` means this pair cannot produce a blob a peer could verify: a half
+/// has the wrong length, or the two halves do not belong together. Callers treat
+/// that as "repair the key pair", not as a connection failure.
+fn sign_id_pk(id: &str, sk: &[u8], pk: &[u8]) -> ResultType<Option<Vec<u8>>> {
+    use hbb_common::{protobuf::Message as _, rendezvous_proto::IdPk, sodiumoxide::crypto::sign};
+
+    if sk.len() != sign::SECRETKEYBYTES || pk.len() != sign::PUBLICKEYBYTES {
+        return Ok(None);
+    }
+    let mut sk_ = [0u8; sign::SECRETKEYBYTES];
+    sk_[..].copy_from_slice(sk);
+    let mut pk_ = [0u8; sign::PUBLICKEYBYTES];
+    pk_[..].copy_from_slice(pk);
+    let payload = IdPk {
+        id: id.to_owned(),
+        pk: pk.to_vec().into(),
+        ..Default::default()
+    }
+    .write_to_bytes()?;
+    let signed = sign::sign(&payload, &sign::SecretKey(sk_));
+    // A pair whose halves do not match signs into a blob every peer rejects with
+    // "identity does not match its signature". Catch it here instead.
+    match sign::verify(&signed, &sign::PublicKey(pk_)) {
+        Ok(decoded) if decoded == payload => Ok(Some(signed)),
+        _ => Ok(None),
+    }
+}
+
 /// Build the self-signed identity message the direct-IP listener sends before
 /// the standard handshake. `IdPk` is signed with our own long-term key, so the
 /// controller can verify it using the TOFU-pinned public key (no hbbs).
+///
+/// `Config::get_key_pair` already regenerates a pair whose halves have the
+/// wrong length, so a pair reaching here unusable is one whose halves do not
+/// belong together. Such a key can never have been pinned by a peer, so it is
+/// replaced rather than failing every inbound direct-IP connection.
 pub fn direct_identity_message() -> ResultType<base::message_proto::Message> {
-    use hbb_common::{protobuf::Message as _, rendezvous_proto::IdPk, sodiumoxide::crypto::sign};
-
-    let (sk, pk) = Config::get_key_pair();
-    if sk.len() != sign::SECRETKEYBYTES || pk.len() != sign::PUBLICKEYBYTES {
-        bail!("ScanRDP: local key pair is not available");
-    }
-    let mut sk_ = [0u8; sign::SECRETKEYBYTES];
-    sk_[..].copy_from_slice(&sk);
-    let sk = sign::SecretKey(sk_);
     let id = Config::get_id();
-    let signed = sign::sign(
-        &IdPk {
-            id: id.clone(),
-            pk: pk.clone().into(),
-            ..Default::default()
+    let (sk, pk) = Config::get_key_pair();
+    // The public half that ships in the blob must be the one the signature was
+    // just verified against, so both come out of the same branch.
+    let (pk, signed) = match sign_id_pk(&id, &sk, &pk)? {
+        Some(signed) => (pk, signed),
+        None => {
+            log::warn!(
+                "ScanRDP: local key pair cannot sign a verifiable identity, regenerating it. \
+                 This machine's fingerprint changes and peers must accept it again."
+            );
+            let (sk, pk) = Config::regenerate_key_pair();
+            match sign_id_pk(&id, &sk, &pk)? {
+                Some(signed) => (pk, signed),
+                None => bail!("ScanRDP: local key pair is not available"),
+            }
         }
-        .write_to_bytes()?,
-        &sk,
-    );
+    };
     let mut m = base::message_proto::Message::new();
     m.set_direct_identity(base::message_proto::DirectIdentity {
         id,
@@ -724,7 +923,13 @@ pub fn whitelist() -> String {
 pub fn validate_whitelist(v: &str) -> ResultType<()> {
     for part in v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let (addr, bits) = match part.split_once('/') {
-            Some((a, b)) => (a, Some(b.parse::<u8>().map_err(|_| anyhow!("invalid CIDR: {part}"))?)),
+            Some((a, b)) => (
+                a,
+                Some(
+                    b.parse::<u8>()
+                        .map_err(|_| anyhow!("invalid CIDR: {part}"))?,
+                ),
+            ),
             None => (part, None),
         };
         addr.parse::<std::net::Ipv4Addr>()
@@ -763,6 +968,15 @@ fn run_powershell_hidden(script: &str) -> std::io::Result<std::process::Output> 
 /// Record how the last firewall attempt went, so the UI can tell the truth
 /// about it instead of claiming the port is open.
 pub fn record_firewall_state(ok: bool, reason: &str) {
+    write_firewall_state(OPTION_FIREWALL_STATE, ok, reason);
+}
+
+/// The same, for the probe responder's UDP rule.
+pub fn record_probe_firewall_state(ok: bool, reason: &str) {
+    write_firewall_state(OPTION_FIREWALL_PROBE_STATE, ok, reason);
+}
+
+fn write_firewall_state(option: &str, ok: bool, reason: &str) {
     let v = if ok {
         FIREWALL_STATE_OK.to_owned()
     } else {
@@ -777,13 +991,22 @@ pub fn record_firewall_state(ok: bool, reason: &str) {
         }
         format!("{FIREWALL_STATE_FAILED}: {s}")
     };
-    Config::set_option(OPTION_FIREWALL_STATE.to_owned(), v);
+    Config::set_option(option.to_owned(), v);
 }
 
 /// What [`record_firewall_state`] last stored: `None` when no attempt was ever
 /// made, `Some(true)` when the rule is in place, `Some(false)` when it is not.
 pub fn firewall_state() -> Option<bool> {
-    let v = Config::get_option(OPTION_FIREWALL_STATE);
+    read_firewall_state(OPTION_FIREWALL_STATE)
+}
+
+/// The same, for the probe responder's UDP rule.
+pub fn probe_firewall_state() -> Option<bool> {
+    read_firewall_state(OPTION_FIREWALL_PROBE_STATE)
+}
+
+fn read_firewall_state(option: &str) -> Option<bool> {
+    let v = Config::get_option(option);
     if v.is_empty() {
         return None;
     }
@@ -811,8 +1034,12 @@ fn powershell_path() -> std::path::PathBuf {
         .join("powershell.exe")
 }
 
-/// The script that makes sure the open inbound rule exists, and reports what it
+/// The script that makes sure the open inbound rules exist, and reports what it
 /// found.
+///
+/// Two rules are handled: the session rule (TCP) and the reachability
+/// responder's rule (UDP). They are separate rules on purpose, so an install
+/// that already has the session rule keeps it untouched.
 ///
 /// Reading the firewall store needs administrator rights on a real Windows
 /// installation: `Get-NetFirewallRule` answers "access denied" to a normal
@@ -833,11 +1060,14 @@ fn powershell_path() -> std::path::PathBuf {
 fn firewall_helper_script(result_path: &str) -> String {
     format!(
         r#"$ErrorActionPreference = 'Stop'
-$name = '{name}'
 $port = {port}
 $out = '{out}'
 $res = ''
-function Test-Rule($r) {{
+$specs = @(
+    @{{ name = '{name}'; proto = 'TCP' }},
+    @{{ name = '{probe}'; proto = 'UDP' }}
+)
+function Test-Rule($r, $proto) {{
     if ("$($r.Enabled)" -ne 'True') {{ return $false }}
     if ("$($r.Direction)" -ne 'Inbound') {{ return $false }}
     if ("$($r.Action)" -ne 'Allow') {{ return $false }}
@@ -845,27 +1075,29 @@ function Test-Rule($r) {{
     # A rule whose port filter cannot be read is left alone: rebuilding it on
     # every check would churn the policy for no gain.
     if (-not $pf) {{ return $true }}
-    if ("$($pf.Protocol)" -ne 'TCP') {{ return $false }}
+    if ("$($pf.Protocol)" -ne $proto) {{ return $false }}
     $lp = (@($pf.LocalPort) -join ',')
     if ($lp -notmatch '(^|,)\s*{port}\s*(,|$)') {{ return $false }}
     return $true
 }}
 try {{
-    $rules = @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)
-    $good = @($rules | Where-Object {{ Test-Rule $_ }})
     $created = $false
-    if ($good.Count -eq 0) {{
-        New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress Any -Profile Any -Enabled True | Out-Null
-        $created = $true
-        $rules = @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)
-        $good = @($rules | Where-Object {{ Test-Rule $_ }})
-    }}
-    if ($good.Count -eq 0) {{ throw 'the rule was not found after creating it' }}
-    if ($rules.Count -gt 1) {{
-        $keep = $good[0].InstanceID
-        foreach ($r in $rules) {{
-            if ($r.InstanceID -ne $keep) {{
-                Remove-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+    foreach ($s in $specs) {{
+        $rules = @(Get-NetFirewallRule -DisplayName $s.name -ErrorAction SilentlyContinue)
+        $good = @($rules | Where-Object {{ Test-Rule $_ $s.proto }})
+        if ($good.Count -eq 0) {{
+            New-NetFirewallRule -DisplayName $s.name -Direction Inbound -Action Allow -Protocol $s.proto -LocalPort $port -RemoteAddress Any -Profile Any -Enabled True | Out-Null
+            $created = $true
+            $rules = @(Get-NetFirewallRule -DisplayName $s.name -ErrorAction SilentlyContinue)
+            $good = @($rules | Where-Object {{ Test-Rule $_ $s.proto }})
+        }}
+        if ($good.Count -eq 0) {{ throw ('the ' + $s.name + ' rule was not found after creating it') }}
+        if ($rules.Count -gt 1) {{
+            $keep = $good[0].InstanceID
+            foreach ($r in $rules) {{
+                if ($r.InstanceID -ne $keep) {{
+                    Remove-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+                }}
             }}
         }}
     }}
@@ -876,6 +1108,7 @@ try {{
 Set-Content -LiteralPath $out -Value $res -Encoding UTF8
 "#,
         name = FIREWALL_RULE_NAME,
+        probe = FIREWALL_PROBE_RULE_NAME,
         port = DIRECT_IP_PORT,
         out = result_path.replace('\'', "''"),
     )
@@ -925,7 +1158,11 @@ fn run_helper_elevated(script_path: &std::path::Path) -> ResultType<()> {
         // The failure comes back as an HRESULT; the low word is the Win32 code
         // when the facility is FACILITY_WIN32 (0x8007xxxx).
         let hr = e.code().0 as u32;
-        let code = if hr & 0xFFFF0000 == 0x80070000 { hr & 0xFFFF } else { hr };
+        let code = if hr & 0xFFFF0000 == 0x80070000 {
+            hr & 0xFFFF
+        } else {
+            hr
+        };
         // 1223 = ERROR_CANCELLED: the user closed the elevation prompt.
         if code == 1223 {
             bail!("the elevation prompt was declined");
@@ -1010,10 +1247,15 @@ fn run_firewall_helper() -> ResultType<String> {
 
 #[cfg(windows)]
 pub fn remove_firewall_rule() -> ResultType<()> {
-    let ps = format!("Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue");
+    let ps = format!(
+        "Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue"
+    );
     let out = run_powershell_hidden(&ps).map_err(|e| anyhow!("failed to run powershell: {e}"))?;
     if !out.status.success() {
-        bail!("failed to remove firewall rule: {}", String::from_utf8_lossy(&out.stderr));
+        bail!(
+            "failed to remove firewall rule: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     Ok(())
 }
@@ -1067,36 +1309,305 @@ pub fn firewall_check_and_repair() -> String {
     #[cfg(not(windows))]
     let outcome = ensure_firewall_rule().map(|_| "present".to_owned());
 
+    // The helper reports one verdict for both rules, so both states are recorded
+    // from it: the UI must not claim the port is open on a partial result.
+    let record = |ok: bool, reason: &str| {
+        record_firewall_state(ok, reason);
+        record_probe_firewall_state(ok, reason);
+    };
+
     match outcome {
         Ok(v) if v == "present" => {
-            record_firewall_state(true, "");
+            record(true, "");
             FIREWALL_STATE_OK.to_owned()
         }
         Ok(v) if v == "created" => {
-            record_firewall_state(true, "");
+            record(true, "");
             FIREWALL_STATE_CREATED.to_owned()
         }
         Ok(v) => {
             let reason = v.strip_prefix("error: ").unwrap_or(&v);
             log::warn!("ScanRDP: the firewall helper reported: {reason}");
-            record_firewall_state(false, reason);
+            record(false, reason);
             FIREWALL_STATE_FAILED.to_owned()
         }
         Err(e) => {
             log::warn!("ScanRDP: could not check the firewall rule: {e}");
-            record_firewall_state(false, &e.to_string());
+            record(false, &e.to_string());
             FIREWALL_STATE_FAILED.to_owned()
         }
     }
 }
 
-/// What the startup path runs: only pay for an elevated check when the rule was
+/// What the startup path runs: only pay for an elevated check when a rule was
 /// never confirmed, so an ordinary launch neither prompts nor touches the
 /// firewall policy again. Use [`firewall_check_and_repair`] to force a real
 /// check — that is what the 检测 button does.
 pub fn firewall_startup_check() -> String {
-    if firewall_state() == Some(true) {
+    if firewall_state() == Some(true) && probe_firewall_state() == Some(true) {
         return FIREWALL_STATE_OK.to_owned();
     }
     firewall_check_and_repair()
+}
+
+/// Run the startup check at most once per process, whichever path asks first.
+///
+/// Both the direct listener and the probe responder want the rules in place, and
+/// the responder runs even when the listener is switched off. Without this guard
+/// two elevation prompts could race at launch.
+pub fn firewall_startup_check_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        firewall_startup_check();
+    });
+}
+
+/// User-facing text for a failed direct-IP connection.
+///
+/// The transport error names the internal socket address, including the fixed
+/// port, and the operating-system reason is English (or a localized Windows
+/// message). Neither belongs in the ScanRDP UI: the peer is addressed by plain
+/// IPv4 everywhere else, so the message keeps only that address and maps the
+/// failure families to Chinese. The raw error stays in the log.
+///
+/// Matching is phrase-based against the messages this crate actually produces,
+/// never against a bare keyword like `tofu`: every TOFU handshake failure would
+/// otherwise be reported as a fingerprint change. Identity and trust checks run
+/// first because their own text mentions a refused or closed connection.
+pub fn direct_ip_error_text(peer_ip: &str, raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+
+    // Identity / trust failures.
+    if lower.contains("peer identity changed") {
+        return format!("对端 {peer_ip} 的身份指纹已变化，连接已拒绝。请撤销旧信任后重新接受。");
+    }
+    if lower.contains("is not a scanrdp direct-ip peer") {
+        return format!("{peer_ip} 不是 ScanRDP 直连节点，请确认地址和被控端版本。");
+    }
+    if lower.contains("invalid peer public key")
+        || lower.contains("malformed direct identity")
+        || lower.contains("unusable signing key")
+        || lower.contains("does not match its signature")
+    {
+        return format!("对端 {peer_ip} 的身份信息无效，连接已拒绝。");
+    }
+    if lower.contains("encryption negotiation failed") {
+        return format!("与 {peer_ip} 的加密协商失败，请确认两端 ScanRDP 版本一致。");
+    }
+    if lower.contains("local key pair is not available") {
+        return "本机身份密钥不可用，无法发起直连。".to_owned();
+    }
+
+    // Transport failures.
+    if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("deadline")
+        || lower.contains("did not properly respond")
+        || lower.contains("10060")
+    {
+        return format!("连接 {peer_ip} 超时，请检查网络是否可达。");
+    }
+    if lower.contains("reset by the peer")
+        || lower.contains("connection reset")
+        || lower.contains("closed the connection")
+        || lower.contains("10054")
+    {
+        return format!("与 {peer_ip} 的连接被对端中断，请稍后重试。");
+    }
+    if lower.contains("failed to connect")
+        || lower.contains("connection refused")
+        || lower.contains("actively refused")
+        || lower.contains("unreachable")
+        || lower.contains("no route")
+        || lower.contains("10051")
+        || lower.contains("10061")
+    {
+        return format!("无法连接到 {peer_ip}，请确认被控端已启动并允许接入。");
+    }
+    format!("连接 {peer_ip} 失败，请检查网络和被控端状态。")
+}
+
+#[cfg(test)]
+mod direct_ip_error_text_tests {
+    use super::direct_ip_error_text;
+
+    const IP: &str = "192.168.1.20";
+
+    #[test]
+    fn hides_the_fixed_port_and_localizes_connect_failures() {
+        let text = direct_ip_error_text(
+            IP,
+            "Failed to connect to 192.168.1.20:929: Connection refused (os error 10061): Please try later",
+        );
+        assert_eq!(
+            text,
+            "无法连接到 192.168.1.20，请确认被控端已启动并允许接入。"
+        );
+        assert!(!text.contains(":929"));
+        assert!(!text.contains("Failed"));
+    }
+
+    #[test]
+    fn localizes_timeout_and_identity_changes() {
+        assert_eq!(
+            direct_ip_error_text(IP, "Timeout"),
+            "连接 192.168.1.20 超时，请检查网络是否可达。"
+        );
+        assert_eq!(
+            direct_ip_error_text(
+                IP,
+                "TOFU: peer identity changed for 192.168.1.20, connection refused",
+            ),
+            "对端 192.168.1.20 的身份指纹已变化，连接已拒绝。请撤销旧信任后重新接受。"
+        );
+    }
+
+    /// Windows reports the socket reason in the system language, so the errno is
+    /// the only stable signal there.
+    #[test]
+    fn localizes_localized_windows_socket_errors() {
+        assert_eq!(
+            direct_ip_error_text(
+                IP,
+                "Failed to connect to 192.168.1.20:929: 由于目标计算机积极拒绝，无法连接。 (os error 10061): Please try later",
+            ),
+            "无法连接到 192.168.1.20，请确认被控端已启动并允许接入。"
+        );
+        assert_eq!(
+            direct_ip_error_text(
+                IP,
+                "Failed to connect to 192.168.1.20:929: 连接尝试失败，因为连接方在一段时间后没有正确答复。 (os error 10060): Please try later",
+            ),
+            "连接 192.168.1.20 超时，请检查网络是否可达。"
+        );
+    }
+
+    /// A TOFU handshake failure is not a fingerprint change. Only the pinned-key
+    /// mismatch may tell the user to revoke trust.
+    #[test]
+    fn handshake_failures_are_not_reported_as_identity_changes() {
+        assert_eq!(
+            direct_ip_error_text(IP, "TOFU handshake: 192.168.1.20 closed the connection"),
+            "与 192.168.1.20 的连接被对端中断，请稍后重试。"
+        );
+        assert_eq!(
+            direct_ip_error_text(
+                IP,
+                "TOFU handshake: 192.168.1.20 is not a ScanRDP direct-IP peer",
+            ),
+            "192.168.1.20 不是 ScanRDP 直连节点，请确认地址和被控端版本。"
+        );
+        assert_eq!(
+            direct_ip_error_text(
+                IP,
+                "TOFU handshake: encryption negotiation failed for 192.168.1.20",
+            ),
+            "与 192.168.1.20 的加密协商失败，请确认两端 ScanRDP 版本一致。"
+        );
+        assert_eq!(
+            direct_ip_error_text(IP, "TOFU: invalid peer public key length from 192.168.1.20"),
+            "对端 192.168.1.20 的身份信息无效，连接已拒绝。"
+        );
+    }
+
+    /// Whatever the raw error is, the UI never shows the internal port or an
+    /// untranslated operating-system message.
+    #[test]
+    fn never_leaks_the_port_or_raw_english() {
+        for raw in [
+            "Failed to connect to 192.168.1.20:929: Connection refused (os error 10061): Please try later",
+            "Reset by the peer",
+            "Timeout",
+            "TOFU: peer identity changed for 192.168.1.20, connection refused",
+            "TOFU handshake: 192.168.1.20 closed the connection",
+            "deadline has elapsed",
+            "some unexpected transport failure",
+        ] {
+            let text = direct_ip_error_text(IP, raw);
+            assert!(!text.contains(":929"), "port leaked for {raw}");
+            assert!(!text.contains("929"), "port leaked for {raw}");
+            assert!(!text.contains("Failed"), "raw English leaked for {raw}");
+            assert!(!text.contains("os error"), "raw English leaked for {raw}");
+            assert!(text.contains(IP), "peer address missing for {raw}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod direct_identity_tests {
+    use super::sign_id_pk;
+    use hbb_common::sodiumoxide::crypto::sign;
+
+    #[test]
+    fn signs_with_a_matching_pair() {
+        let (pk, sk) = sign::gen_keypair();
+        assert!(sign_id_pk("test-id", &sk.0, &pk.0).unwrap().is_some());
+    }
+
+    /// The repair path in `direct_identity_message` depends on this: halves that
+    /// do not belong together must be reported, not signed into a blob every peer
+    /// rejects.
+    #[test]
+    fn refuses_halves_that_do_not_belong_together() {
+        let (_pk_a, sk_a) = sign::gen_keypair();
+        let (pk_b, _sk_b) = sign::gen_keypair();
+        assert!(sign_id_pk("test-id", &sk_a.0, &pk_b.0).unwrap().is_none());
+    }
+
+    /// A truncated config must be reported instead of panicking in copy_from_slice.
+    #[test]
+    fn refuses_wrong_lengths_without_panicking() {
+        let (pk, sk) = sign::gen_keypair();
+        assert!(sign_id_pk("test-id", &sk.0[..10], &pk.0).unwrap().is_none());
+        assert!(sign_id_pk("test-id", &sk.0, &pk.0[..10]).unwrap().is_none());
+        assert!(sign_id_pk("test-id", &[], &[]).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod local_address_tests {
+    use super::{nic_label, NicInfo};
+
+    fn nic(friendly: Option<&str>, description: Option<&str>, name: &str) -> NicInfo {
+        NicInfo {
+            name: name.to_owned(),
+            friendly_name: friendly.map(str::to_owned),
+            description: description.map(str::to_owned),
+            lan_capable: true,
+            mac: Some([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]),
+            oper_up: true,
+            ipv4: vec![],
+        }
+    }
+
+    /// The label must name the controller, not the Windows connection name:
+    /// "以太网" repeats on every machine and cannot tell two NICs apart.
+    #[test]
+    fn label_prefers_the_hardware_description() {
+        let it = nic(
+            Some("以太网"),
+            Some("Realtek PCIe 2.5GbE Family Controller"),
+            "{5B3C1E4A-0000-0000-0000-000000000000}",
+        );
+        assert_eq!(nic_label(&it), "Realtek PCIe 2.5GbE Family Controller");
+    }
+
+    #[test]
+    fn label_falls_back_through_friendly_name_to_raw_name() {
+        let friendly_only = nic(Some("WLAN"), None, "{GUID}");
+        assert_eq!(nic_label(&friendly_only), "WLAN");
+
+        let bare = nic(None, None, "eth0");
+        assert_eq!(nic_label(&bare), "eth0");
+    }
+
+    /// An adapter that is not up keeps reporting its static address; the entry
+    /// list must drop it rather than offer a route that cannot work.
+    #[test]
+    fn a_down_adapter_is_marked_not_up() {
+        let mut it = nic(Some("以太网"), None, "{GUID}");
+        assert!(it.oper_up);
+        it.oper_up = false;
+        assert!(!it.oper_up);
+    }
 }

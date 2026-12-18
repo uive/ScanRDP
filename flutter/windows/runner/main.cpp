@@ -84,7 +84,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         command_line_arguments.end());
   }
 
-  // ScanRDP 0.1.0: fallback only - the real name comes from
+  // ScanRDP 0.1.1: fallback only - the real name comes from
   // `get_rustdesk_app_name` in librustdesk.dll (config::APP_NAME = "ScanRDP").
   std::wstring app_name = L"ScanRDP";
   FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");

@@ -1798,10 +1798,23 @@ impl<T: InvokeUiSession> Interface for Session<T> {
     }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str) {
-        let direct = self.lc.read().unwrap().direct;
-        let received = self.lc.read().unwrap().received;
+        let (direct, received) = {
+            let lc = self.lc.read().unwrap();
+            (lc.direct, lc.received)
+        };
+        // Read the id through the accessor: the field is private to the client
+        // module. The lock above is released first, so the two reads never
+        // overlap.
+        let id = self.get_id();
         let retry_for_relay = direct == Some(true) && !received;
         let retry = check_if_retry(msgtype, title, text, retry_for_relay);
+        if title == "Connection Error" && hbb_common::is_ip_str(&id) {
+            let localized = crate::direct_ip::direct_ip_error_text(&id, text);
+            log::warn!("ScanRDP: direct-IP connection error for {id}: {text}");
+            self.ui_handler
+                .msgbox("scanrdp-direct-ip-error", title, &localized, link, retry);
+            return;
+        }
         self.ui_handler.msgbox(msgtype, title, text, link, retry);
     }
 
@@ -1899,7 +1912,13 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         }
     }
 
-    async fn handle_hash(&self, pass: &str, hash: Hash, trust: &mut crate::trusted_devices::client::Session, peer: &mut Stream) -> bool {
+    async fn handle_hash(
+        &self,
+        pass: &str,
+        hash: Hash,
+        trust: &mut crate::trusted_devices::client::Session,
+        peer: &mut Stream,
+    ) -> bool {
         handle_hash(self.lc.clone(), pass, hash, self, trust, peer).await
     }
 
@@ -1921,7 +1940,8 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             trust,
             peer,
         )
-        .await {
+        .await
+        {
             self.on_error(&error.to_string());
         }
     }

@@ -1,6 +1,6 @@
 # ScanRDP — Korean
 
-> 이 문서는 아직 ScanRDP 0.1.0용으로 업데이트되지 않았습니다. This page still describes the original upstream product and must not be
+> 이 문서는 아직 ScanRDP 0.1.1용으로 업데이트되지 않았습니다. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

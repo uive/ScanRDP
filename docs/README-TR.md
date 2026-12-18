@@ -1,6 +1,6 @@
 # ScanRDP — Turkish
 
-> Bu sayfa henüz ScanRDP 0.1.0 için güncellenmedi. This page still describes the original upstream product and must not be
+> Bu sayfa henüz ScanRDP 0.1.1 için güncellenmedi. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

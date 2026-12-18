@@ -1,6 +1,6 @@
 # ScanRDP — Russian
 
-> Эта страница ещё не обновлена для ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Эта страница ещё не обновлена для ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

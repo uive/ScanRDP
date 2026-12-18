@@ -135,11 +135,11 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
             // No need to show the guide if is custom client.
             if (!isIncomingOnly) setupServerWidget(),
             const Spacer(),
-            // ScanRDP 0.1.0: fork version + upstream baseline.
+            // ScanRDP 0.1.1: fork version + upstream baseline.
             const Padding(
               padding: EdgeInsets.only(right: 12),
               child: Text(
-                'Version 0.1.0 基于 RustDesk 1.5.5 构建',
+                'Version 0.1.1 基于 RustDesk 1.5.5 构建',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
             ),
@@ -303,7 +303,7 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   @override
   Widget build(BuildContext context) {
-    // ScanRDP 0.1.0: the stock "ID + peer tabs" pane is replaced by the
+    // ScanRDP 0.1.1: the stock "ID + peer tabs" pane is replaced by the
     // direct-IP home page (local IP list, plain-IP connect bar, editable
     // whitelist, static address book). The service status line and fork
     // version live in that page's own status bar now.

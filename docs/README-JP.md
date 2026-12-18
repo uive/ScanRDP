@@ -1,6 +1,6 @@
 # ScanRDP — Japanese
 
-> このページは ScanRDP 0.1.0 用にまだ更新されていません。 This page still describes the original upstream product and must not be
+> このページは ScanRDP 0.1.1 用にまだ更新されていません。 This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

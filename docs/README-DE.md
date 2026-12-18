@@ -1,6 +1,6 @@
 # ScanRDP — German
 
-> Diese Seite wurde noch nicht für ScanRDP 0.1.0 aktualisiert. This page still describes the original upstream product and must not be
+> Diese Seite wurde noch nicht für ScanRDP 0.1.1 aktualisiert. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

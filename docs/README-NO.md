@@ -1,6 +1,6 @@
 # ScanRDP — Norwegian
 
-> Denne siden er ikke oppdatert for ScanRDP 0.1.0 ennå. This page still describes the original upstream product and must not be
+> Denne siden er ikke oppdatert for ScanRDP 0.1.1 ennå. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

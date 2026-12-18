@@ -20,7 +20,7 @@
 
 ## What is ScanRDP?
 
-ScanRDP is a Windows-first fork of RustDesk, currently at **0.1.0**. It keeps the
+ScanRDP is a Windows-first fork of RustDesk, currently at **0.1.1**. It keeps the
 proven Rust remote-desktop engine and Flutter UI, but replaces the default home
 screen with a smaller, direct-IP workflow:
 
@@ -41,7 +41,7 @@ upstream product.
 ### Direct-IP connection
 
 - **Fixed port:** the listener uses TCP **929** only. The port is not shown in
-  the UI and is not configurable in 0.1.0.
+  the UI and is not configurable in 0.1.1.
 - **Plain IPv4 target:** type the controlled machine's address in the
   **连接到 / Connect** box and press **连接**. Recent entries are clickable.
 - **Inbound switch:** **允许接入** controls whether the direct listener runs.
@@ -104,7 +104,7 @@ fresh check and reports `已开放`, `已自动创建`, or `创建失败`.
 
 ## Quick start
 
-1. Obtain `ScanRDP-0.1.0.exe` (or build it as described below) and run it.
+1. Obtain `ScanRDP-0.1.1.exe` (or build it as described below) and run it.
    The single-file executable extracts its payload to
    `%LOCALAPPDATA%\scanrdp` and launches `ScanRDP.exe`.
 2. On the machine you want to control, turn on **允许接入**.
@@ -170,7 +170,7 @@ the virtual-display helper, compresses the Release folder, builds the portable
 packer, and writes:
 
 ```text
-ScanRDP-0.1.0.exe
+ScanRDP-0.1.1.exe
 ```
 
 Other useful commands:

@@ -107,7 +107,7 @@ pub fn verify2fa(code: String) -> bool {
 }
 
 pub fn get_2fa(raw: Option<String>) -> Option<TOTP> {
-    // ScanRDP 0.1.0: two-factor authentication is removed. Every caller reads
+    // ScanRDP 0.1.1: two-factor authentication is removed. Every caller reads
     // `None` as "no 2FA required", so the server prompt, the client dialog and
     // the trusted-device TOTP all become unreachable. The option is still read
     // so a stale value cannot be mistaken for an enabled feature elsewhere.

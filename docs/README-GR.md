@@ -1,6 +1,6 @@
 # ScanRDP — Greek
 
-> Αυτή η σελίδα δεν έχει ενημερωθεί ακόμη για το ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Αυτή η σελίδα δεν έχει ενημερωθεί ακόμη για το ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

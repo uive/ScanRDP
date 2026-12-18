@@ -1,6 +1,6 @@
 # ScanRDP — Dutch
 
-> Deze pagina is nog niet bijgewerkt voor ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Deze pagina is nog niet bijgewerkt voor ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

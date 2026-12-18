@@ -11,6 +11,7 @@ use std::{
 
 use uuid::Uuid;
 
+use base::config::keys::*;
 use hbb_common::{
     allow_err,
     anyhow::{self, bail},
@@ -30,7 +31,6 @@ use hbb_common::{
     webrtc::WebRTCStream,
     AddrMangle, IntoTargetAddr, ResultType, Stream, TargetAddr,
 };
-use base::config::keys::*;
 
 use crate::{
     check_port,
@@ -334,7 +334,19 @@ impl RendezvousMediator {
         tokio::spawn(async move {
             direct_server(server_cloned).await;
         });
-        // ScanRDP 0.1.0: pure LAN direct-IP mode. No rendezvous-server
+        // ScanRDP 0.1.1: the reachability responder answers probes for the whole
+        // process lifetime, independent of the access switch, so the recent list
+        // can tell "online but not accepting" from "not there at all". It reuses
+        // the fixed port number, on UDP.
+        tokio::spawn(async {
+            crate::direct_ip_probe::run_responder().await;
+        });
+        // The probe rule has to be in place even when the listener is off, and
+        // only one startup check may run per process.
+        std::thread::spawn(|| {
+            crate::direct_ip::firewall_startup_check_once();
+        });
+        // ScanRDP 0.1.1: pure LAN direct-IP mode. No rendezvous-server
         // registration, no LAN broadcast discovery. Only the fixed-port
         // listener above stays alive; the code below is kept for upstream
         // mergeability but never reached in this build.
@@ -964,7 +976,9 @@ impl RendezvousMediator {
         let stream_for_remote_ice = stream.clone();
         tokio::spawn(async move {
             while let Some(candidate) = remote_ice_rx.recv().await {
-                if let Err(err) = stream_for_remote_ice.add_remote_ice_candidate(&candidate).await
+                if let Err(err) = stream_for_remote_ice
+                    .add_remote_ice_candidate(&candidate)
+                    .await
                 {
                     if let Some(n) = REJECTED_REMOTE_ICE_LOG.due() {
                         log::warn!(
@@ -1437,7 +1451,7 @@ async fn direct_server(server: ServerPtr) {
                     // loop, and it only does anything the first time: once the
                     // rule is confirmed, later launches leave the policy alone.
                     std::thread::spawn(|| {
-                        crate::direct_ip::firewall_startup_check();
+                        crate::direct_ip::firewall_startup_check_once();
                     });
                 }
                 Err(err) => {
@@ -1480,23 +1494,26 @@ async fn direct_server(server: ServerPtr) {
                     // NaCl handshake (secure = true). No plaintext direct mode.
                     let mut st = hbb_common::Stream::from(stream, local_addr);
                     match crate::direct_ip::direct_identity_message() {
-                        Ok(msg) => match hbb_common::timeout(CONNECT_TIMEOUT, st.send(&msg)).await
-                        {
-                            Ok(Ok(())) => {
-                                allow_err!(crate::server::create_tcp_connection(
-                                    server,
-                                    st,
-                                    addr,
-                                    true,
-                                    ConnectionMeta {
-                                        is_direct_ip: true,
-                                        ..Default::default()
-                                    },
-                                )
-                                .await);
+                        Ok(msg) => {
+                            match hbb_common::timeout(CONNECT_TIMEOUT, st.send(&msg)).await {
+                                Ok(Ok(())) => {
+                                    allow_err!(
+                                        crate::server::create_tcp_connection(
+                                            server,
+                                            st,
+                                            addr,
+                                            true,
+                                            ConnectionMeta {
+                                                is_direct_ip: true,
+                                                ..Default::default()
+                                            },
+                                        )
+                                        .await
+                                    );
+                                }
+                                _ => log::error!("Failed to send direct identity to {}", addr),
                             }
-                            _ => log::error!("Failed to send direct identity to {}", addr),
-                        },
+                        }
                         Err(e) => log::error!("Failed to build direct identity: {}", e),
                     }
                 });
@@ -1821,8 +1838,8 @@ impl Drop for CheckIfResendPk {
 #[cfg(test)]
 mod tests {
     use super::{
-        connection_meta, mpsc, tokio, wait_for_retry, AnswererSlot, Duration, IceRoute,
-        Instant, IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator, RendezvousMessage,
+        connection_meta, mpsc, tokio, wait_for_retry, AnswererSlot, Duration, IceRoute, Instant,
+        IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator, RendezvousMessage,
         CONNECT_TIMEOUT, MANUAL_RESTARTED, MANUAL_RESTART_NOTIFY, MAX_WEBRTC_ANSWERERS,
         SHOULD_EXIT, TCP_PUNCHES, UDP_PUNCHES,
     };

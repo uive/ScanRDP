@@ -1,6 +1,6 @@
 # ScanRDP — Brazilian Portuguese
 
-> Esta página ainda não foi atualizada para o ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Esta página ainda não foi atualizada para o ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

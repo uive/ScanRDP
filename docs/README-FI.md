@@ -1,6 +1,6 @@
 # ScanRDP — Finnish
 
-> Tätä sivua ei ole vielä päivitetty ScanRDP 0.1.0:lle. This page still describes the original upstream product and must not be
+> Tätä sivua ei ole vielä päivitetty ScanRDP 0.1.1:lle. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

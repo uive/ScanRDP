@@ -1,6 +1,6 @@
 # ScanRDP — Italian
 
-> Questa pagina non è ancora stata aggiornata per ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Questa pagina non è ancora stata aggiornata per ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

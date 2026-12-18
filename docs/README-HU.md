@@ -1,6 +1,6 @@
 # ScanRDP — Hungarian
 
-> Ez az oldal még nem lett frissítve a ScanRDP 0.1.0-hoz. This page still describes the original upstream product and must not be
+> Ez az oldal még nem lett frissítve a ScanRDP 0.1.1-hoz. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

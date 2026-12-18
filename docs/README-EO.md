@@ -1,6 +1,6 @@
 # ScanRDP — Esperanto
 
-> Ĉi tiu paĝo ankoraŭ ne estis ĝisdatigita por ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Ĉi tiu paĝo ankoraŭ ne estis ĝisdatigita por ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

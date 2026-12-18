@@ -4400,7 +4400,7 @@ pub fn is_x64() -> bool {
 pub fn try_kill_rustdesk_main_window_process() -> ResultType<()> {
     // Kill rustdesk.exe without extra arg, should only be called by --server
     // We can find the exact process which occupies the ipc, see more from https://github.com/winsiderss/systeminformer
-    // ScanRDP 0.1.0: the process is ScanRDP.exe, so match on the real file name
+    // ScanRDP 0.1.1: the process is ScanRDP.exe, so match on the real file name
     // of this executable instead of the upstream product name.
     let app_name = std::env::current_exe()
         .ok()

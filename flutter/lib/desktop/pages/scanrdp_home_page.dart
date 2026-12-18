@@ -1,4 +1,4 @@
-// ScanRDP 0.1.0 — LAN direct-IP home page.
+// ScanRDP 0.1.1 — LAN direct-IP home page.
 //
 // Replaces the stock RustDesk "ID + peer tabs" right pane with the UI agreed
 // in the Windows mockups: local IPv4 list, plain-IP connect bar, connection
@@ -11,9 +11,16 @@
 // mainRevokeDirectIpTrust / mainGetRecentDirectIp /
 // mainRemoveRecentDirectIp / mainClearRecentDirectIp) plus the generic option
 // getters/setters.
+//
+// The reachability probe also needs no FFI: the responder lives in Rust
+// (`src/direct_ip_probe.rs`) and the prober is the UDP socket below, so the
+// dot in front of a recent entry says whether that address answers and whether
+// it currently accepts direct-IP sessions.
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -35,6 +42,29 @@ const Color _kLabel = Color(0xFF5C6070);
 const Color _kBorder = Color(0xFFE8EAEE);
 const Color _kBlue = Color(0xFF0F6CBD);
 
+// Reachability probe: one UDP datagram each way, on the same port number as the
+// session port. The wire format is documented in `src/direct_ip_probe.rs`.
+const int _kProbePort = 929;
+const String _kProbeMagic = 'SCANRDP-PROBE';
+const String _kProbeReplyMagic = 'SCANRDP-PROBE-OK';
+const String _kProbeProto = '1';
+const String _kProbeTokenPrefix = 'ScanRDP-';
+const Duration _kProbeTimeout = Duration(milliseconds: 1200);
+const Duration _kProbeInterval = Duration(seconds: 15);
+const int _kProbeConcurrency = 3;
+
+// Probe dot: reachable and accepting, online but not accepting, and everything
+// else (still probing, or no answer at all).
+const Color _kProbeOnline = Color(0xFF32BEA6);
+const Color _kProbeIdle = Color(0xFFF5A524);
+const Color _kProbeUnknown = Color(0xFFC9CDD6);
+// Version tag bar: the same build as this machine, or a different one.
+const Color _kVersionSame = _kBlue;
+const Color _kVersionDiff = Color(0xFFF08C2E);
+// Shown until `mainGetVersion` answers. The Rust side stamps the same version
+// into the probe token, so the tag and the bottom-right label cannot disagree.
+const String _kFallbackVersion = '0.1.1';
+
 class ScanRdpHomePage extends StatefulWidget {
   const ScanRdpHomePage({Key? key}) : super(key: key);
 
@@ -43,7 +73,11 @@ class ScanRdpHomePage extends StatefulWidget {
 }
 
 class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
-  List<String> _localIps = [];
+  List<_LocalIp> _localIps = [];
+  bool _ipRefreshing = false;
+
+  /// This machine's own addresses, for skipping self-probes.
+  Set<String> get _localIpSet => _localIps.map((e) => e.ip).toSet();
   List<_RecentEntry> _recent = [];
   List<_TrustedPeer> _trusted = [];
   String _whitelist = _kDefaultWhitelist;
@@ -60,6 +94,13 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   // it comes from the persisted long-term key pair, so it does not follow the
   // IP address or whatever is typed in the connect box.
   late final String _localFingerprint;
+  // The version this build reports. Also what a peer's probe token is compared
+  // against, so the tag and the bottom-right label can never disagree.
+  String _appVersion = _kFallbackVersion;
+  // Probe results by address; a missing entry means "not probed yet".
+  final Map<String, _ProbeResult> _probes = {};
+  final Map<String, int> _probeStartedAt = {};
+  final Set<String> _probing = {};
   Timer? _refreshTimer;
   Timer? _recentTimer;
   Timer? _recentBurst;
@@ -74,6 +115,12 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     _reloadAcceptIncoming();
     _reloadFirewallState();
     _reloadTrustedPeers();
+    // The version a peer's probe token is compared against comes from the same
+    // place the responder stamps it, so the tag cannot drift from the label.
+    bind.mainGetVersion().then((v) {
+      final t = v.trim();
+      if (mounted && t.isNotEmpty) setState(() => _appVersion = t);
+    }).catchError((_) {});
     // NIC changes (Wi-Fi -> Ethernet, VPN) and service state are polled rarely;
     // mainGetLocalIpv4List enumerates interfaces on the UI isolate, so a 1s/3s
     // timer here is what made the client stutter. Values are deduped below.
@@ -95,6 +142,9 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
       // The listener records the firewall outcome a moment after launch, so
       // pick it up here instead of waiting for the slow refresh tick.
       _reloadFirewallState();
+      // Each address is probed at most every 15s, so this tick only costs a few
+      // map lookups when nothing is due.
+      _scheduleProbes();
     });
   }
 
@@ -110,19 +160,51 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
 
   void _reloadLocalIps() {
     try {
-      final list = (jsonDecode(bind.mainGetLocalIpv4List()) as List<dynamic>)
-          .map((e) => e.toString())
-          .toList();
-      if (!_sameList(list, _localIps) && mounted) {
+      final list = _parseLocalIps(bind.mainGetLocalIpv4List());
+      if (!_sameLocalIps(list, _localIps) && mounted) {
         setState(() => _localIps = list);
       }
     } catch (_) {}
   }
 
-  static bool _sameList(List<String> a, List<String> b) {
+  /// Re-enumerate on demand. A NIC that just came up (or went down) is picked
+  /// up here instead of waiting for the 15s refresh tick.
+  Future<void> _refreshLocalIps() async {
+    if (_ipRefreshing) return;
+    setState(() => _ipRefreshing = true);
+    // Enumeration runs on the UI isolate, so yield a frame first: the button
+    // shows its spinner before the call blocks.
+    await Future<void>.delayed(Duration.zero);
+    try {
+      final list = _parseLocalIps(bind.mainGetLocalIpv4List());
+      if (mounted) setState(() => _localIps = list);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _ipRefreshing = false);
+    }
+  }
+
+  static List<_LocalIp> _parseLocalIps(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map((e) => _LocalIp(
+                ip: e['ip']?.toString() ?? '',
+                label: e['label']?.toString() ?? '',
+              ))
+          .where((e) => e.ip.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static bool _sameLocalIps(List<_LocalIp> a, List<_LocalIp> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
+      if (a[i].ip != b[i].ip || a[i].label != b[i].label) return false;
     }
     return true;
   }
@@ -175,6 +257,162 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     }
   }
 
+  /// Start the probes that are due.
+  ///
+  /// Only addresses in the recent list are ever probed, in both directions, and
+  /// never this machine's own addresses. Each address is retried at most every
+  /// `_kProbeInterval` with at most `_kProbeConcurrency` in flight, so a list of
+  /// ten entries costs a handful of datagrams every fifteen seconds.
+  void _scheduleProbes() {
+    if (!mounted) return;
+    final ips = _recent.map((e) => e.ip).toSet();
+    // An entry the user removed must not keep a stale result alive.
+    _probes.removeWhere((ip, _) => !ips.contains(ip));
+    _probeStartedAt.removeWhere((ip, _) => !ips.contains(ip));
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final e in _recent) {
+      if (_probing.length >= _kProbeConcurrency) return;
+      if (_probing.contains(e.ip) || _localIpSet.contains(e.ip)) continue;
+      final last = _probeStartedAt[e.ip] ?? 0;
+      if (now - last < _kProbeInterval.inMilliseconds) continue;
+      _probing.add(e.ip);
+      _probeStartedAt[e.ip] = now;
+      unawaited(_probe(e.ip).then((r) {
+        _probing.remove(e.ip);
+        if (!mounted) return;
+        setState(() => _probes[e.ip] = r);
+      }));
+    }
+  }
+
+  /// Ask one address whether a ScanRDP build is answering there.
+  ///
+  /// Read-only by construction: a probe never pins a fingerprint, never touches
+  /// trust and never records a session. Anything that is not a well-formed
+  /// answer carrying our nonce counts as no answer.
+  Future<_ProbeResult> _probe(String ip) async {
+    RawDatagramSocket? sock;
+    Timer? timer;
+    try {
+      sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final nonce = _probeNonce();
+      final done = Completer<_ProbeResult>();
+      timer = Timer(_kProbeTimeout, () {
+        if (!done.isCompleted) done.complete(_ProbeResult.noAnswer);
+      });
+      sock.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = sock?.receive();
+        if (dg == null) return;
+        final parsed = _parseProbeReply(dg, ip, nonce);
+        if (parsed != null && !done.isCompleted) done.complete(parsed);
+      });
+      sock.send(
+        utf8.encode('$_kProbeMagic $_kProbeProto $nonce'),
+        InternetAddress(ip),
+        _kProbePort,
+      );
+      return await done.future;
+    } catch (_) {
+      return _ProbeResult.noAnswer;
+    } finally {
+      timer?.cancel();
+      sock?.close();
+    }
+  }
+
+  static String _probeNonce() {
+    final rnd = Random.secure();
+    return List<int>.generate(8, (_) => rnd.nextInt(256))
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
+  /// Parse one datagram as the answer to our probe, or null when it is not one.
+  static _ProbeResult? _parseProbeReply(Datagram dg, String ip, String nonce) {
+    if (dg.address.address != ip) return null;
+    final String text;
+    try {
+      text = utf8.decode(dg.data);
+    } catch (_) {
+      return null;
+    }
+    final f = text.split(' ');
+    if (f.length != 5) return null;
+    if (f[0] != _kProbeReplyMagic || f[1] != _kProbeProto || f[3] != nonce) {
+      return null;
+    }
+    if (!f[2].startsWith(_kProbeTokenPrefix)) return null;
+    final bool accept;
+    if (f[4] == 'accept=on') {
+      accept = true;
+    } else if (f[4] == 'accept=off') {
+      accept = false;
+    } else {
+      return null;
+    }
+    return _ProbeResult(
+      online: true,
+      accept: accept,
+      version: f[2].substring(_kProbeTokenPrefix.length),
+    );
+  }
+
+  /// The dot in front of an entry: reachable and accepting, online but not
+  /// accepting, or nothing to report yet. The tooltip carries the detail, so the
+  /// list itself stays free of status text.
+  Widget _probeDot(String ip) {
+    final r = _probes[ip];
+    final Color color = (r == null || !r.online)
+        ? _kProbeUnknown
+        : (r.accept ? _kProbeOnline : _kProbeIdle);
+    final String tip;
+    if (r == null) {
+      tip = '检测中';
+    } else if (!r.online) {
+      tip = '无应答';
+    } else {
+      final state = r.accept ? '可达 · 已开启接入' : '在线 · 未开启接入';
+      tip = r.version.isEmpty ? state : '$state · 版本 ${r.version}';
+    }
+    return Tooltip(
+      message: tip,
+      child: CircleAvatar(radius: 3.5, backgroundColor: color),
+    );
+  }
+
+  /// The peer's version as a tag, worded exactly like the bottom-right label.
+  /// The bar on the left says whether it is this machine's build (blue) or a
+  /// different one (orange); nothing is drawn when no version was reported.
+  Widget _versionChip(String version) => Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFFFAFBFD),
+          border: Border.all(color: const Color(0xFFEEF0F4)),
+          borderRadius: BorderRadius.circular(3),
+        ),
+        child: IntrinsicHeight(
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 5,
+              decoration: BoxDecoration(
+                color: version == _appVersion ? _kVersionSame : _kVersionDiff,
+                borderRadius:
+                    const BorderRadius.horizontal(left: Radius.circular(2.5)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+              child: Text('Version $version',
+                  style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: _kLabel)),
+            ),
+          ]),
+        ),
+      );
+
   Future<void> _removeRecentEntry(_RecentEntry e) async {
     try {
       await bind.mainRemoveRecentDirectIp(ip: e.ip);
@@ -208,7 +446,9 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
 
   void _reloadWhitelist() {
     final v = bind.mainGetOptionSync(key: _kWhitelist).trim();
-    if (mounted) setState(() => _whitelist = v.isEmpty ? _kDefaultWhitelist : v);
+    if (mounted) {
+      setState(() => _whitelist = v.isEmpty ? _kDefaultWhitelist : v);
+    }
   }
 
   void _reloadAcceptIncoming() {
@@ -295,7 +535,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
           FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red.shade600),
+              style:
+                  FilledButton.styleFrom(backgroundColor: Colors.red.shade600),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('撤销')),
         ],
@@ -390,12 +631,17 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
                     ],
                   );
                 }
+                // Both columns flex with the window. A fixed left column gave
+                // the address card a width that never grew, so a long adapter
+                // name wrapped the address while the right column sat half
+                // empty. The right column holds rows that are mostly short
+                // labels and buttons, so it takes the smaller share.
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(width: 350, child: _buildLeftColumn()),
+                    Expanded(flex: 5, child: _buildLeftColumn()),
                     const SizedBox(width: 16),
-                    Expanded(child: _buildRightColumn()),
+                    Expanded(flex: 6, child: _buildRightColumn()),
                   ],
                 );
               }),
@@ -433,14 +679,15 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   }
 
   Widget _card({required Widget child}) => RepaintBoundary(
-        child: Container(
+          child: Container(
         padding: const EdgeInsets.fromLTRB(16, 15, 16, 16),
         decoration: BoxDecoration(
           color: Colors.white,
           border: Border.all(color: _kBorder),
           borderRadius: BorderRadius.circular(9),
           boxShadow: const [
-            BoxShadow(color: Color(0x0A142032), blurRadius: 2, offset: Offset(0, 1))
+            BoxShadow(
+                color: Color(0x0A142032), blurRadius: 2, offset: Offset(0, 1))
           ],
         ),
         child: child,
@@ -465,41 +712,127 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
               ),
               child: Text(badge,
                   style: const TextStyle(
-                      fontSize: 10, fontWeight: FontWeight.w600, color: _kBlue)),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: _kBlue)),
             ),
         ],
       );
 
+  /// An address with its adapter name in small grey text underneath.
+  ///
+  /// With several NICs the address alone does not tell a user which network a
+  /// peer has to be on, so the adapter it belongs to is always shown. The name
+  /// goes below rather than beside: a controller name like "Realtek PCIe 2.5GbE
+  /// Family Controller" is far wider than an address, and putting the two on
+  /// one line squeezes the address until it wraps mid-number.
+  Widget _ipWithLabel(_LocalIp e, {required bool big}) {
+    final ip = Text(e.ip,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+            fontSize: big ? 26 : 12.5,
+            fontWeight: big ? FontWeight.w600 : FontWeight.w500,
+            color: big ? _kInk : _kInk,
+            letterSpacing: big ? -0.5 : 0));
+    if (e.label.isEmpty) return ip;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ip,
+        const SizedBox(height: 2),
+        Text(e.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11, color: _kMuted)),
+      ],
+    );
+  }
+
+  /// Re-enumerate the local addresses now instead of waiting for the tick.
+  Widget _refreshIpButton() {
+    return SizedBox(
+      height: 24,
+      child: TextButton(
+        onPressed: _ipRefreshing ? null : _refreshLocalIps,
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_ipRefreshing)
+              const SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(strokeWidth: 1.6),
+              )
+            else
+              const Icon(Icons.refresh, size: 13, color: _kBlue),
+            const SizedBox(width: 5),
+            Text(_ipRefreshing ? '检测中' : '重新检测',
+                style: const TextStyle(fontSize: 11.5, color: _kBlue)),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildLocalIpCard() {
-    final main = _localIps.isEmpty ? '未检测到 IPv4' : _localIps.first;
-    final others = _localIps.length > 1 ? _localIps.sublist(1) : <String>[];
+    final main = _localIps.isEmpty ? null : _localIps.first;
+    final others = _localIps.length > 1 ? _localIps.sublist(1) : <_LocalIp>[];
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _cardTitle('本机地址', badge: '物理网卡优先'),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const Text('本机地址',
+                  style: TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600, color: _kInk)),
+              _refreshIpButton(),
+            ],
+          ),
           const SizedBox(height: 12),
-          Text(main,
-              style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w600,
-                  color: _kInk,
-                  letterSpacing: -0.5)),
+          if (main == null)
+            const Text('未检测到 IPv4',
+                style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w600,
+                    color: _kMuted,
+                    letterSpacing: -0.5))
+          else
+            SizedBox(
+                width: double.infinity, child: _ipWithLabel(main, big: true)),
           if (others.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Row(
+              padding: const EdgeInsets.only(top: 10),
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 5),
-                    child: CircleAvatar(radius: 2.5, backgroundColor: Color(0xFFC8CCD5)),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text('其他地址：${others.join('、')}',
-                        style: const TextStyle(fontSize: 11.5, color: _kMuted)),
-                  ),
+                  for (final e in others)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 7),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 6),
+                            child: CircleAvatar(
+                                radius: 2.5,
+                                backgroundColor: Color(0xFFC8CCD5)),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(child: _ipWithLabel(e, big: false)),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -525,7 +858,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
                           color: _kMuted)),
                 ]),
                 Row(children: [
-                  const Text('允许接入', style: TextStyle(fontSize: 11.5, color: _kLabel)),
+                  const Text('允许接入',
+                      style: TextStyle(fontSize: 11.5, color: _kLabel)),
                   const SizedBox(width: 6),
                   SizedBox(
                     height: 22,
@@ -564,8 +898,10 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
                   style: const TextStyle(fontSize: 14, color: _kInk),
                   decoration: InputDecoration(
                     hintText: '输入被控端 IP',
-                    hintStyle: const TextStyle(fontSize: 13, color: Color(0xFFB4B9C4)),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                    hintStyle:
+                        const TextStyle(fontSize: 13, color: Color(0xFFB4B9C4)),
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
                     enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(6),
                         borderSide: const BorderSide(color: Color(0xFFDFE3EA))),
@@ -584,7 +920,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
               child: FilledButton(
                 style: FilledButton.styleFrom(
                     backgroundColor: _kBlue,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6))),
                 onPressed: () => _connectTo(_ipController.text),
                 child: const Text('连接', style: TextStyle(fontSize: 12.5)),
               ),
@@ -626,7 +963,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 12),
               child: Text('暂无。接受过一次的主控端会出现在这里，可随时撤销。',
-                  style: TextStyle(fontSize: 11.5, color: _kMuted, height: 1.5)),
+                  style:
+                      TextStyle(fontSize: 11.5, color: _kMuted, height: 1.5)),
             )
           else
             ..._trusted.map((p) => _trustedRow(p)),
@@ -694,7 +1032,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
           const SizedBox(width: 9),
           SizedBox(
               width: 72,
-              child: Text(k, style: const TextStyle(fontSize: 11.5, color: _kLabel))),
+              child: Text(k,
+                  style: const TextStyle(fontSize: 11.5, color: _kLabel))),
           Expanded(
             child: Align(
               alignment: Alignment.centerRight,
@@ -717,7 +1056,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
         const SizedBox(width: 9),
         const SizedBox(
             width: 72,
-            child: Text('允许网段', style: TextStyle(fontSize: 11.5, color: _kLabel))),
+            child:
+                Text('允许网段', style: TextStyle(fontSize: 11.5, color: _kLabel))),
         Expanded(
           child: Align(
             alignment: Alignment.centerRight,
@@ -762,12 +1102,15 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
               autofocus: true,
               style: const TextStyle(fontSize: 11.5),
               decoration: InputDecoration(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                 isDense: true,
                 enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(4),
                     borderSide: BorderSide(
-                        color: _whitelistInvalid ? Colors.red : const Color(0xFFDFE3EA))),
+                        color: _whitelistInvalid
+                            ? Colors.red
+                            : const Color(0xFFDFE3EA))),
                 focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(4),
                     borderSide: BorderSide(
@@ -807,7 +1150,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
                   onTap: _clearRecent,
                   borderRadius: BorderRadius.circular(5),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                         color: const Color(0xFFF0F5FC),
                         border: Border.all(color: const Color(0xFFDCE7F5)),
@@ -828,7 +1172,10 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   Widget _recentRow(_RecentEntry e) {
     final pinned = e.fp.isNotEmpty;
     final incoming = e.dir == _Dir.incoming;
-    return RepaintBoundary(child: InkWell(
+    final probe = _probes[e.ip];
+    final version = (probe != null && probe.online) ? probe.version : '';
+    return RepaintBoundary(
+        child: InkWell(
       onTap: () => _connectTo(e.ip),
       borderRadius: BorderRadius.circular(6),
       child: Container(
@@ -839,11 +1186,7 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
             border: Border.all(color: const Color(0xFFEEF0F4)),
             borderRadius: BorderRadius.circular(6)),
         child: Row(children: [
-          CircleAvatar(
-              radius: 3.5,
-              backgroundColor: pinned
-                  ? const Color(0xFF32BEA6)
-                  : const Color(0xFFC9CDD6)),
+          _probeDot(e.ip),
           const SizedBox(width: 9),
           Icon(incoming ? Icons.call_received : Icons.call_made,
               size: 17, color: const Color(0xFF7A8494)),
@@ -875,6 +1218,10 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
                       style: const TextStyle(fontSize: 10.5, color: _kMuted)),
                   const SizedBox(width: 6),
                   _dirBadge(incoming),
+                  if (version.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    _versionChip(version),
+                  ],
                 ]),
               ],
             ),
@@ -903,7 +1250,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
         decoration: BoxDecoration(
           color: pinned ? const Color(0xFFF4F6FA) : const Color(0xFFFAFBFD),
           border: Border.all(
-              color: pinned ? const Color(0xFFE3E8F0) : const Color(0xFFEEF0F4)),
+              color:
+                  pinned ? const Color(0xFFE3E8F0) : const Color(0xFFEEF0F4)),
           borderRadius: BorderRadius.circular(3),
         ),
         child: Text(fp,
@@ -922,7 +1270,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
         decoration: BoxDecoration(
           color: incoming ? const Color(0xFFFFF4E0) : const Color(0xFFE8F2FF),
           border: Border.all(
-              color: incoming ? const Color(0xFFF5D9A6) : const Color(0xFFCFE2FB)),
+              color:
+                  incoming ? const Color(0xFFF5D9A6) : const Color(0xFFCFE2FB)),
           borderRadius: BorderRadius.circular(3),
         ),
         child: Text(incoming ? '呼入' : '呼出',
@@ -986,13 +1335,14 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
               ),
         const Spacer(),
         RichText(
-          text: const TextSpan(
-            style: TextStyle(fontSize: 10.5, color: _kMuted),
+          text: TextSpan(
+            style: const TextStyle(fontSize: 10.5, color: _kMuted),
             children: [
               TextSpan(
-                  text: 'Version 0.1.0',
-                  style: TextStyle(fontWeight: FontWeight.w700, color: _kLabel)),
-              TextSpan(text: ' 基于 RustDesk 1.5.5 构建'),
+                  text: 'Version $_appVersion',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, color: _kLabel)),
+              const TextSpan(text: ' 基于 RustDesk 1.5.5 构建'),
             ],
           ),
         ),
@@ -1005,6 +1355,16 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
 enum _Dir { outgoing, incoming }
 
 /// One entry of the recent-connections list. `ts` is milliseconds since epoch,
+/// One local address and the adapter that carries it.
+///
+/// `label` is the adapter's friendly name ("以太网", "WLAN"), empty when the
+/// OS reports none.
+class _LocalIp {
+  final String ip;
+  final String label;
+  const _LocalIp({required this.ip, required this.label});
+}
+
 /// 0 when unknown (migrated from the legacy address book). `fp` is the peer's
 /// pinned fingerprint, empty when none was ever recorded for that address.
 class _RecentEntry {
@@ -1013,6 +1373,23 @@ class _RecentEntry {
   final _Dir dir;
   final String fp;
   _RecentEntry(this.ip, this.ts, this.dir, this.fp);
+}
+
+/// What one probe learned about an address. `version` is empty when the peer
+/// answered without a token this build understands.
+class _ProbeResult {
+  final bool online;
+  final bool accept;
+  final String version;
+  const _ProbeResult({
+    required this.online,
+    required this.accept,
+    required this.version,
+  });
+
+  /// No answer: timed out, malformed, or an address that cannot be reached.
+  static const _ProbeResult noAnswer =
+      _ProbeResult(online: false, accept: false, version: '');
 }
 
 /// A controller this machine accepted on a direct-IP session. `fp` is the

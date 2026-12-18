@@ -1,6 +1,6 @@
 # ScanRDP — Ukrainian
 
-> Цю сторінку ще не оновлено для ScanRDP 0.1.0. This page still describes the original upstream product and must not be
+> Цю сторінку ще не оновлено для ScanRDP 0.1.1. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

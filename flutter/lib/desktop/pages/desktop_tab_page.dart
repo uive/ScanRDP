@@ -18,7 +18,7 @@ class DesktopTabPage extends StatefulWidget {
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
 
-  /// ScanRDP 0.1.0: the settings page is removed. The entry point is kept as a
+  /// ScanRDP 0.1.1: the settings page is removed. The entry point is kept as a
   /// no-op so the remaining upstream call sites still compile, but no settings
   /// tab can be opened from anywhere.
   static void onAddSetting(
@@ -81,13 +81,13 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
 
   @override
   Widget build(BuildContext context) {
-    // ScanRDP 0.1.0: no settings entry in the tab bar.
+    // ScanRDP 0.1.1: no settings entry in the tab bar.
     final tabWidget = Container(
         child: Scaffold(
             backgroundColor: Theme.of(context).colorScheme.background,
             body: DesktopTab(
               controller: tabController,
-              // ScanRDP 0.1.0: the main window uses TitleBarStyle.hidden, so
+              // ScanRDP 0.1.1: the main window uses TitleBarStyle.hidden, so
               // the native title text is gone. Show the app name in the
               // self-drawn tab bar instead.
               showTitle: true,

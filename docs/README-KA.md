@@ -1,6 +1,6 @@
 # ScanRDP — Georgian
 
-> ეს გვერდი ჯერ არ არის განახლებული ScanRDP 0.1.0-ისთვის. This page still describes the original upstream product and must not be
+> ეს გვერდი ჯერ არ არის განახლებული ScanRDP 0.1.1-ისთვის. This page still describes the original upstream product and must not be
 > used as ScanRDP documentation.
 
 Current documentation:

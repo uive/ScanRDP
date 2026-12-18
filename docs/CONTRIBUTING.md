@@ -35,7 +35,7 @@ and shared libraries are inherited from RustDesk.
   you changed.
 - Flutter tests: `cd flutter && flutter test`.
 - Windows packaging: `python build.py --flutter`, then verify
-  `ScanRDP-0.1.0.exe` extracts and starts from an isolated directory.
+  `ScanRDP-0.1.1.exe` extracts and starts from an isolated directory.
 - Direct-IP changes need a real two-machine or same-host loopback check:
   enable `允许接入`, confirm the TCP 929 listener, connect by IPv4, verify the
   fingerprint chip, and confirm the recent/trusted lists.
