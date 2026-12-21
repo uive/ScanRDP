@@ -1014,6 +1014,18 @@ pub fn main_get_option(key: String) -> String {
 }
 
 pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
+    // ScanRDP: the unattended switch is the boot task, not a stored option, so
+    // it is answered here instead of from the configuration. The record the
+    // elevated helper writes is the only source of truth: it is what a boot
+    // actually reads.
+    #[cfg(windows)]
+    if key == keys::OPTION_UNATTENDED {
+        return SyncReturn(if crate::platform::is_unattended_enabled() {
+            "Y".to_owned()
+        } else {
+            "N".to_owned()
+        });
+    }
     SyncReturn(get_option(key))
 }
 
@@ -1022,6 +1034,14 @@ pub fn main_get_error() -> String {
 }
 
 pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result<()> {
+    // ScanRDP: the unattended switch registers the boot task directly. It must
+    // not be stored as a normal option, or the stored value and the task would
+    // drift apart and the UI would report a state a boot does not honour.
+    #[cfg(windows)]
+    if key == keys::OPTION_UNATTENDED {
+        crate::platform::set_unattended(value == "Y")?;
+        return Ok(());
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION

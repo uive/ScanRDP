@@ -149,8 +149,7 @@ pub fn clear_recent() {
     save_recent(&[]);
 }
 
-/// Local IPv4 addresses, physical NICs only, loopback / unspecified / APIPA
-/// addresses filtered out.
+/// Local IPv4 addresses, loopback / unspecified / APIPA addresses filtered out.
 ///
 /// A machine with several adapters (Hyper-V, VMware, VPN clients, Wi-Fi Direct)
 /// reports a whole list of addresses; the ones a peer can actually reach over
@@ -167,14 +166,29 @@ pub fn local_ipv4_sorted() -> Vec<String> {
 ///
 /// The UI shows the adapter name next to the address, so a user with several
 /// NICs can tell which one a peer has to be on the same network as.
-///
-/// Only physical adapters contribute. A virtual adapter (Hyper-V switch, VMware
-/// VMnet, Wi-Fi Direct, VPN) is a route between this machine and software
-/// running on it - a peer on the LAN cannot dial it, so listing its address
-/// only offers a connection that times out.
 pub fn local_ipv4_entries() -> Vec<LocalIpEntry> {
+    select_entries(&nics())
+}
+
+fn select_entries(all: &[NicInfo]) -> Vec<LocalIpEntry> {
+    // A machine with no physical adapter at all is a virtual machine. There the
+    // hypervisor's adapter is not a route to software running on this host, it
+    // is this machine's only way onto the network, so dropping it would leave a
+    // VM with no address to offer at all.
+    //
+    // The test is "no physical adapter exists", not "no physical address is
+    // usable": a real NIC that is merely down is an unplugged cable, and the
+    // virtual adapters beside it really are host-internal, so that case must
+    // still list nothing.
+    let has_physical = all.iter().any(|it| classify_nic(it) == NicKind::Physical);
+    if !has_physical {
+        log::debug!(
+            "ScanRDP: no physical adapter on this machine, treating virtual ones as its network path"
+        );
+    }
+
     let mut out: Vec<LocalIpEntry> = Vec::new();
-    for it in nics() {
+    for it in all {
         if !it.oper_up {
             log::debug!(
                 "ScanRDP: adapter {:?} is not up, skipping its addresses",
@@ -182,14 +196,25 @@ pub fn local_ipv4_entries() -> Vec<LocalIpEntry> {
             );
             continue;
         }
-        if classify_nic(&it) != NicKind::Physical {
+        let physical = classify_nic(it) == NicKind::Physical;
+        if has_physical {
+            if !physical {
+                log::debug!(
+                    "ScanRDP: adapter {:?} is not a physical NIC, skipping its addresses",
+                    it.description.as_deref().unwrap_or(it.name.as_str())
+                );
+                continue;
+            }
+        } else if !it.lan_capable {
+            // On a VM, still refuse what cannot carry a LAN address: loopback,
+            // tunnel, PPP and mobile broadband are never a peer's route.
             log::debug!(
-                "ScanRDP: adapter {:?} is not a physical NIC, skipping its addresses",
+                "ScanRDP: adapter {:?} cannot carry a LAN address, skipping",
                 it.description.as_deref().unwrap_or(it.name.as_str())
             );
             continue;
         }
-        let label = nic_label(&it);
+        let label = nic_label(it);
         for a in &it.ipv4 {
             let o = a.octets();
             if a.is_loopback() || a.is_unspecified() || (o[0] == 169 && o[1] == 254) {
@@ -749,15 +774,12 @@ pub fn verify_direct_identity(di: &base::message_proto::DirectIdentity) -> Resul
     Ok(di.sign_pk.to_vec())
 }
 
-/// ScanRDP: record the peer's long-term key.
+/// ScanRDP: record the peer's long-term key, refusing a changed one.
 ///
-/// Control is one-way: the controller does not ask its own user to confirm the
-/// controlled side's fingerprint. The first contact pins the key silently and
-/// every later contact must match it, so a peer whose identity changed is still
-/// refused — but the controller never blocks on a dialog.
-///
-/// Authorization lives entirely on the controlled side (accept prompt +
-/// `trust_peer` / `revoke_trust`), so nothing is lost by dropping the prompt.
+/// Used by the controlled side only, where a changed key means the stored
+/// trust belonged to another identity: the caller drops that trust and asks
+/// its user again. The controller uses [`tofu_pin_warn`] instead, because it
+/// has no trust entry for its user to revoke.
 pub fn tofu_pin(ip: &str, pk: &[u8]) -> ResultType<()> {
     if pk.len() != 32 {
         bail!("TOFU: invalid peer public key length from {ip}");
@@ -778,12 +800,46 @@ pub fn tofu_pin(ip: &str, pk: &[u8]) -> ResultType<()> {
     Ok(())
 }
 
+/// ScanRDP: controller-side pin that never refuses a session.
+///
+/// Trust exists on one side only: the controlled side asks its own user to
+/// accept a controller, and [`revoke_trust`] is that side's entry point. A
+/// controller keeps no trust list of its own, so when the controlled side's
+/// key changes there is nothing its user could revoke — refusing would only
+/// produce an error with no way to clear it, and reaching the device is the
+/// whole point of the connection. The new key is pinned and the change is
+/// logged; the UI is deliberately not involved.
+///
+/// The controlled side still refuses nothing either: it drops the trust that
+/// belonged to the old key and asks its user again.
+pub fn tofu_pin_warn(ip: &str, pk: &[u8]) -> ResultType<()> {
+    if pk.len() != 32 {
+        bail!("TOFU: invalid peer public key length from {ip}");
+    }
+    let cur = Config::get_option(&tofu_option(ip));
+    let hex = to_hex(pk);
+    if cur.is_empty() {
+        log::info!(
+            "ScanRDP: first contact with {ip}, pinning fingerprint {}",
+            fingerprint(pk)
+        );
+    } else if cur != hex {
+        log::warn!(
+            "ScanRDP: {ip} fingerprint changed {} -> {}, re-pinned and continuing",
+            fingerprint_from_hex(&cur),
+            fingerprint(pk)
+        );
+    }
+    Config::set_option(tofu_option(ip), hex);
+    Ok(())
+}
+
 /// ScanRDP: overwrite whatever key was pinned for `ip`.
 ///
 /// Only used by the controlled side after [`tofu_pin`] reported a changed
 /// identity: the old trust belonged to the old key, so the caller drops that
 /// trust first and the user is asked to accept the new identity again. The
-/// controller side never gets here — it refuses the session outright.
+/// controller side never gets here — it re-pins through [`tofu_pin_warn`].
 pub fn tofu_replace(ip: &str, pk: &[u8]) -> ResultType<()> {
     if pk.len() != 32 {
         bail!("TOFU: invalid peer public key length from {ip}");
@@ -795,13 +851,23 @@ pub fn tofu_replace(ip: &str, pk: &[u8]) -> ResultType<()> {
 
 /// Fingerprint already pinned for `ip`, if any (for UI display).
 pub fn tofu_pinned_fingerprint(ip: &str) -> String {
-    let cur = Config::get_option(&tofu_option(ip));
-    if cur.is_empty() {
-        return String::new();
-    }
-    let bytes: Vec<u8> = (0..cur.len())
-        .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&cur[i..i + 2], 16).ok())
+    fingerprint_from_hex(&Config::get_option(&tofu_option(ip)))
+}
+
+/// Fingerprint of a key stored as hex, or an empty string when nothing usable
+/// is stored. Odd-length or non-hex input yields whatever could be read rather
+/// than panicking: this value comes from a file the user can edit.
+fn fingerprint_from_hex(hex: &str) -> String {
+    let bytes: Vec<u8> = hex
+        .as_bytes()
+        .chunks(2)
+        .filter_map(|c| {
+            if c.len() == 2 {
+                u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()
+            } else {
+                None
+            }
+        })
         .collect();
     if bytes.is_empty() {
         String::new()
@@ -1379,7 +1445,10 @@ pub fn direct_ip_error_text(peer_ip: &str, raw: &str) -> String {
 
     // Identity / trust failures.
     if lower.contains("peer identity changed") {
-        return format!("对端 {peer_ip} 的身份指纹已变化，连接已拒绝。请撤销旧信任后重新接受。");
+        // No longer produced by the controller, which re-pins a changed
+        // fingerprint and keeps the session. Kept for the controlled side's
+        // own path, which must never ask this user to revoke anything.
+        return format!("对端 {peer_ip} 的身份指纹已变化，连接已拒绝。");
     }
     if lower.contains("is not a scanrdp direct-ip peer") {
         return format!("{peer_ip} 不是 ScanRDP 直连节点，请确认地址和被控端版本。");
@@ -1458,7 +1527,7 @@ mod direct_ip_error_text_tests {
                 IP,
                 "TOFU: peer identity changed for 192.168.1.20, connection refused",
             ),
-            "对端 192.168.1.20 的身份指纹已变化，连接已拒绝。请撤销旧信任后重新接受。"
+            "对端 192.168.1.20 的身份指纹已变化，连接已拒绝。"
         );
     }
 
@@ -1531,6 +1600,33 @@ mod direct_ip_error_text_tests {
             assert!(text.contains(IP), "peer address missing for {raw}");
         }
     }
+
+    /// A changed fingerprint must never tell this user to revoke a trust they
+    /// have no entry for. The controller re-pins and connects instead, so this
+    /// text only survives as a defensive fallback.
+    #[test]
+    fn a_changed_fingerprint_never_asks_the_controller_to_revoke() {
+        let refused = direct_ip_error_text(
+            IP,
+            "TOFU: peer identity changed for 192.168.1.20, connection refused",
+        );
+        assert!(!refused.contains("撤销"));
+        assert!(refused.contains(IP));
+    }
+}
+
+#[cfg(test)]
+mod tofu_pin_tests {
+    use super::fingerprint_from_hex;
+
+    /// The stored value comes from a file the user can edit, so an odd length
+    /// or a non-hex byte must degrade, not panic.
+    #[test]
+    fn stored_hex_that_cannot_be_read_never_panics() {
+        assert_eq!(fingerprint_from_hex(""), "");
+        assert_eq!(fingerprint_from_hex("zz"), "");
+        assert_eq!(fingerprint_from_hex("0a1"), fingerprint_from_hex("0a"));
+    }
 }
 
 #[cfg(test)]
@@ -1566,7 +1662,7 @@ mod direct_identity_tests {
 
 #[cfg(test)]
 mod local_address_tests {
-    use super::{nic_label, NicInfo};
+    use super::{nic_label, select_entries, NicInfo};
 
     fn nic(friendly: Option<&str>, description: Option<&str>, name: &str) -> NicInfo {
         NicInfo {
@@ -1609,5 +1705,73 @@ mod local_address_tests {
         assert!(it.oper_up);
         it.oper_up = false;
         assert!(!it.oper_up);
+    }
+
+    fn with_ip(mut it: NicInfo, ip: &str) -> NicInfo {
+        it.ipv4 = vec![ip.parse().unwrap()];
+        it
+    }
+
+    /// A VM has no physical adapter: its only route out is the hypervisor's,
+    /// which must be listed or the machine offers no address at all.
+    #[test]
+    fn a_vm_without_any_physical_adapter_lists_its_virtual_one() {
+        let vmxnet = with_ip(
+            nic(None, Some("VMware VMXNET3 Ethernet Controller"), "{GUID}"),
+            "192.168.1.20",
+        );
+        let entries = select_entries(&[vmxnet]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].ip, "192.168.1.20");
+        assert_eq!(entries[0].label, "VMware VMXNET3 Ethernet Controller");
+    }
+
+    /// The fallback must not resurrect a host's internal adapters just because
+    /// its real NIC is unplugged: that cable is the whole point.
+    #[test]
+    fn a_host_whose_physical_nic_is_down_still_lists_nothing() {
+        let mut real = with_ip(
+            nic(None, Some("Realtek PCIe 2.5GbE Family Controller"), "{A}"),
+            "10.0.0.5",
+        );
+        real.oper_up = false;
+        let vswitch = with_ip(
+            nic(None, Some("Hyper-V Virtual Ethernet Adapter"), "{B}"),
+            "172.20.1.1",
+        );
+        assert!(select_entries(&[real, vswitch]).is_empty());
+    }
+
+    /// With a real NIC present, a virtual adapter beside it stays hidden.
+    #[test]
+    fn a_physical_adapter_keeps_virtual_ones_out() {
+        let real = with_ip(
+            nic(None, Some("Realtek PCIe 2.5GbE Family Controller"), "{A}"),
+            "10.0.0.5",
+        );
+        let vswitch = with_ip(
+            nic(None, Some("Hyper-V Virtual Ethernet Adapter"), "{B}"),
+            "172.20.1.1",
+        );
+        let entries = select_entries(&[real, vswitch]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].ip, "10.0.0.5");
+    }
+
+    /// Even on a VM, what cannot carry a LAN address is never a peer's route.
+    #[test]
+    fn a_vm_fallback_still_refuses_non_lan_adapters() {
+        let mut loopback = with_ip(
+            nic(None, Some("Software Loopback Interface 1"), "{A}"),
+            "10.1.2.3",
+        );
+        loopback.lan_capable = false;
+        let vmxnet = with_ip(
+            nic(None, Some("VMware VMXNET3 Ethernet Controller"), "{B}"),
+            "192.168.1.20",
+        );
+        let entries = select_entries(&[loopback, vmxnet]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].ip, "192.168.1.20");
     }
 }

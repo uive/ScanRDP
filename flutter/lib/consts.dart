@@ -101,6 +101,9 @@ const String kOptionIdWhitelist = "id-whitelist";
 const String kOptionEnableAbr = "enable-abr";
 const String kOptionEnableRecordSession = "enable-record-session";
 const String kOptionDirectServer = "direct-server";
+// ScanRDP: the 无人值守 switch. Not a stored option — the Rust side answers
+// this key from the boot task record, which is what a boot actually consults.
+const String kOptionUnattended = "unattended";
 const String kOptionDirectAccessPort = "direct-access-port";
 const String kOptionAllowAutoDisconnect = "allow-auto-disconnect";
 const String kOptionAutoDisconnectTimeout = "auto-disconnect-timeout";

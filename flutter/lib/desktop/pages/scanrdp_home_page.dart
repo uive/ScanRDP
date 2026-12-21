@@ -63,7 +63,7 @@ const Color _kVersionSame = _kBlue;
 const Color _kVersionDiff = Color(0xFFF08C2E);
 // Shown until `mainGetVersion` answers. The Rust side stamps the same version
 // into the probe token, so the tag and the bottom-right label cannot disagree.
-const String _kFallbackVersion = '0.1.1';
+const String _kFallbackVersion = '0.1.2';
 
 class ScanRdpHomePage extends StatefulWidget {
   const ScanRdpHomePage({Key? key}) : super(key: key);
@@ -82,6 +82,10 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   List<_TrustedPeer> _trusted = [];
   String _whitelist = _kDefaultWhitelist;
   bool _acceptIncoming = false;
+  // Whether this machine starts itself at logon so a controller can reach it
+  // with nobody at the keyboard. Backed by the registry Run entry.
+  bool _unattended = false;
+  bool _unattendedBusy = false;
   bool _editingWhitelist = false;
   bool _whitelistInvalid = false;
   // null: never checked, true: rule exists in the OS, false: it does not.
@@ -113,6 +117,7 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     _reloadRecent();
     _reloadWhitelist();
     _reloadAcceptIncoming();
+    _reloadUnattended();
     _reloadFirewallState();
     _reloadTrustedPeers();
     // The version a peer's probe token is compared against comes from the same
@@ -564,6 +569,36 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     }
   }
 
+  /// Read the switch back from the Rust side. The boot task record is
+  /// authoritative, so this also picks up a change made outside this window —
+  /// including one this build wrote on an earlier launch.
+  void _reloadUnattended() {
+    final v = bind.mainGetOptionSync(key: kOptionUnattended) == 'Y';
+    if (v != _unattended && mounted) {
+      setState(() => _unattended = v);
+    }
+  }
+
+  /// Turning the switch on registers a task that starts at boot as SYSTEM, so
+  /// the call raises an administrator prompt and blocks until it is answered.
+  /// The switch stays disabled meanwhile; a declined prompt rolls back.
+  Future<void> _setUnattended(bool v) async {
+    if (_unattendedBusy) return;
+    setState(() {
+      _unattended = v;
+      _unattendedBusy = true;
+    });
+    try {
+      await bind.mainSetOption(key: kOptionUnattended, value: v ? 'Y' : 'N');
+      _toast(v ? '已开启无人值守，开机即启动，无需登录' : '已关闭无人值守');
+    } catch (e) {
+      setState(() => _unattended = !v);
+      _toast('无人值守设置失败：$e');
+    } finally {
+      if (mounted) setState(() => _unattendedBusy = false);
+    }
+  }
+
   Future<void> _commitWhitelist() async {
     final v = _wlController.text.trim();
     if (!_validWhitelist(v)) {
@@ -841,35 +876,84 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
             padding: const EdgeInsets.only(top: 13),
             decoration: const BoxDecoration(
                 border: Border(top: BorderSide(color: Color(0xFFF0F1F4)))),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Column(
               children: [
-                Row(children: [
-                  CircleAvatar(
-                      radius: 4,
-                      backgroundColor: _acceptIncoming
-                          ? const Color(0xFF32BEA6)
-                          : const Color(0xFFC9CDD6)),
-                  const SizedBox(width: 7),
-                  Text(_acceptIncoming ? '已开放接入' : '未开放接入',
-                      style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _kMuted)),
-                ]),
-                Row(children: [
-                  const Text('允许接入',
-                      style: TextStyle(fontSize: 11.5, color: _kLabel)),
-                  const SizedBox(width: 6),
-                  SizedBox(
-                    height: 22,
-                    child: Switch(
-                      value: _acceptIncoming,
-                      onChanged: _setAcceptIncoming,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                  ),
-                ]),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(children: [
+                      CircleAvatar(
+                          radius: 4,
+                          backgroundColor: _acceptIncoming
+                              ? const Color(0xFF32BEA6)
+                              : const Color(0xFFC9CDD6)),
+                      const SizedBox(width: 7),
+                      Text(_acceptIncoming ? '已开放接入' : '未开放接入',
+                          style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _kMuted)),
+                    ]),
+                    Row(children: [
+                      const Text('允许接入',
+                          style: TextStyle(fontSize: 11.5, color: _kLabel)),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 22,
+                        child: Switch(
+                          value: _acceptIncoming,
+                          onChanged: _setAcceptIncoming,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ]),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                // Unattended: start at boot as SYSTEM, so a controller can
+                // reach this machine while it sits at the login screen with
+                // nobody at the keyboard. Grouped with 允许接入 because both
+                // answer the same question — can this machine be reached —
+                // from different angles, and a user looking for one will find
+                // the other.
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(children: [
+                      CircleAvatar(
+                          radius: 4,
+                          backgroundColor: _unattended
+                              ? const Color(0xFF32BEA6)
+                              : const Color(0xFFC9CDD6)),
+                      const SizedBox(width: 7),
+                      Text(_unattended ? '已开机自启' : '未开机自启',
+                          style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _kMuted)),
+                    ]),
+                    Row(children: [
+                      const Text('无人值守',
+                          style: TextStyle(fontSize: 11.5, color: _kLabel)),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 22,
+                        child: Switch(
+                          value: _unattended,
+                          onChanged: _unattendedBusy ? null : _setUnattended,
+                          // Green when on, matching the status dot. The
+                          // switch above stays on the theme colour, so this
+                          // one is told apart from it at a glance.
+                          activeColor: const Color(0xFF32BEA6),
+                          activeTrackColor: const Color(0xFF9FE3D6),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ]),
+                  ],
+                ),
               ],
             ),
           ),

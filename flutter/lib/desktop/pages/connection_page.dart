@@ -139,7 +139,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
             const Padding(
               padding: EdgeInsets.only(right: 12),
               child: Text(
-                'Version 0.1.1 基于 RustDesk 1.5.5 构建',
+                'Version 0.1.2 基于 RustDesk 1.5.5 构建',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
             ),

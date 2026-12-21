@@ -87,8 +87,10 @@ pub(super) fn staged_tray_shortcut_commands(
     icon_location: Option<&str>,
 ) -> ResultType<(String, ProtectedInstallFile)> {
     let filename = format!("{app_name} Tray.lnk");
+    // ScanRDP: `--autostart`, not `--tray`. The main window owns the only tray
+    // icon, and it starts hidden so a logon does not pop a window.
     staged_shortcut_commands(
-        shortcut_bytes(exe, Some("--tray"), icon_location)?,
+        shortcut_bytes(exe, Some("--autostart"), icon_location)?,
         &filename,
     )
 }

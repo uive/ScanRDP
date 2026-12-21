@@ -71,6 +71,10 @@ pub fn core_main() -> Option<CoreMainAction> {
     let mut _is_quick_support = false;
     let mut _is_flutter_invoke_new_connection = false;
     let mut no_server = false;
+    // ScanRDP: the two halves of 无人值守. Both are consumed here so they never
+    // reach `args`, where an unknown value would skip the local server.
+    let mut _is_unattended_agent = false;
+    let mut _unattended_task: Option<bool> = None;
     let mut arg_exe = Default::default();
     for arg in std::env::args() {
         if i == 0 {
@@ -99,24 +103,34 @@ pub fn core_main() -> Option<CoreMainAction> {
                 _is_quick_support = true;
             } else if arg == "--no-server" {
                 no_server = true;
+            } else if arg == "--autostart" {
+                // ScanRDP: logon autostart. Everything else stays a normal
+                // launch — the local server starts and the tray icon appears —
+                // so the argument is consumed here instead of landing in
+                // `args`, where an unknown value would skip the server. Dart
+                // reads the same argument from the process command line and
+                // keeps the window hidden.
+            } else if arg == "--unattended-agent" {
+                // ScanRDP: the boot agent. Started by the scheduled task as
+                // SYSTEM, before anyone logs on.
+                _is_unattended_agent = true;
+            } else if arg == "--unattended-task-enable" {
+                _unattended_task = Some(true);
+            } else if arg == "--unattended-task-disable" {
+                _unattended_task = Some(false);
             } else {
                 args.push(arg);
             }
         }
         i += 1;
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    // ScanRDP: the main window owns the only tray icon on Windows — its own,
+    // added by the runner — so Windows never spawns the standalone tray
+    // process. Linux still does.
+    #[cfg(target_os = "linux")]
     if args.is_empty() {
-        #[cfg(target_os = "linux")]
         let should_check_start_tray = crate::check_process("--server", false);
-        // We can use `crate::check_process("--server", false)` on Windows.
-        // Because `--server` process is the System user's process. We can't get the arguments in `check_process()`.
-        // We can assume that self service running means the server is also running on Windows.
-        #[cfg(target_os = "windows")]
-        let should_check_start_tray = crate::platform::is_self_service_running()
-            && crate::platform::is_cur_exe_the_installed();
         if should_check_start_tray && !crate::check_process("--tray", true) {
-            #[cfg(target_os = "linux")]
             hbb_common::allow_err!(crate::platform::check_autostart_config());
             hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
         }
@@ -191,7 +205,46 @@ pub fn core_main() -> Option<CoreMainAction> {
             log_name = name;
         }
     }
+    // ScanRDP: the boot agent has no entry in `args`, so name its log here.
+    if _is_unattended_agent {
+        log_name = "unattended-agent".to_owned();
+    }
+    // ScanRDP: the agent runs as SYSTEM, which would otherwise point its
+    // configuration - and its log - at the LocalService profile. Redirect it
+    // before anything reads either.
+    #[cfg(windows)]
+    if _is_unattended_agent {
+        if let Err(err) = crate::platform::use_unattended_config_dir() {
+            eprintln!("unattended agent: {err:#}");
+            std::process::exit(1);
+        }
+    }
     hbb_common::init_log(false, &log_name);
+
+    // ScanRDP: the elevated helper behind the 无人值守 switch. It changes the
+    // scheduled task and the registry and exits; the UI only waits for it.
+    #[cfg(windows)]
+    if let Some(enable) = _unattended_task {
+        let code = match crate::platform::apply_unattended_task(enable) {
+            Ok(()) => 0,
+            Err(err) => {
+                log::error!("unattended task failed: {err:#}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+
+    // ScanRDP: the boot agent. It runs before anyone logs on, so it must not
+    // start the UI - there is no desktop to put a window on.
+    #[cfg(windows)]
+    if _is_unattended_agent {
+        if let Err(err) = crate::platform::run_unattended_agent() {
+            log::error!("unattended agent failed: {err:#}");
+            std::process::exit(1);
+        }
+        return None;
+    }
 
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
@@ -226,6 +279,9 @@ pub fn core_main() -> Option<CoreMainAction> {
         {
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
+            // ScanRDP: nothing is written here. 无人值守 is off until the user
+            // turns the switch on, and the registry entry it writes is the only
+            // state, so a launch has nothing to reconcile.
         }
         std::thread::spawn(move || crate::start_server(false, no_server));
     } else {
@@ -377,17 +433,42 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return None;
             }
         } else if args[0] == "--tray" {
-            if !crate::check_process("--tray", true) {
-                crate::tray::start_tray();
+            // ScanRDP: on Windows the main window owns the only tray icon, so a
+            // `--tray` process — an old logon shortcut, a spawn still in flight
+            // from before an upgrade — must not add a second one.
+            #[cfg(windows)]
+            {
+                log::info!("--tray is not used on Windows, exiting without an icon");
+                return None;
             }
-            return None;
-        } else if args[0] == "--install-service" {
-            log::info!("start --install-service");
-            crate::platform::install_service();
-            return None;
-        } else if args[0] == "--uninstall-service" {
-            log::info!("start --uninstall-service");
-            crate::platform::uninstall_service(false, true);
+            #[cfg(not(windows))]
+            {
+                if !crate::check_process("--tray", true) {
+                    crate::tray::start_tray();
+                }
+                return None;
+            }
+        } else if args[0] == "--install-service" || args[0] == "--uninstall-service" {
+            // ScanRDP: single-file portable build only, so these two are closed
+            // alongside the other installation entry points.
+            //
+            // They matter for more than tidiness: the removal path writes
+            // `stop-service` into the configuration, the direct listener obeys
+            // that key, and nothing in this build can turn it back off - so a
+            // single run would leave the machine showing 允许接入 while nothing
+            // listens. The install path would likewise copy the executable into
+            // Program Files, which is the installation this build does not have.
+            if config::is_disable_installation() {
+                log::info!("{} ignored: installation is disabled", args[0]);
+                return None;
+            }
+            if args[0] == "--install-service" {
+                log::info!("start --install-service");
+                crate::platform::install_service();
+            } else {
+                log::info!("start --uninstall-service");
+                crate::platform::uninstall_service(false, true);
+            }
             return None;
         } else if args[0] == "--service" {
             log::info!("start --service");

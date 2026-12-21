@@ -3096,12 +3096,8 @@ impl Connection<'_> {
                     }
                 }
             });
-            #[cfg(all(windows, feature = "flutter"))]
-            std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
-                    crate::platform::run_as_user(vec!["--tray"]).ok();
-                }
-            });
+            // ScanRDP: no tray spawn here. The main window owns the only tray
+            // icon, and a `--tray` process would only add a second one.
         }
     }
 

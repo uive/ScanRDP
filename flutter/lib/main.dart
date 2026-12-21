@@ -158,7 +158,11 @@ void runMainApp(bool startService) async {
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     final handledByUniLinks = await initUniLinks();
     debugPrint("handled by uni links: $handledByUniLinks");
-    if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {
+    // ScanRDP: the logon shortcut starts the app for its tray icon only, so the
+    // window must stay hidden. The tray icon is added by the runner regardless
+    // of visibility, and its menu brings the window back.
+    final autostart = kBootArgs.contains('--autostart');
+    if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs) || autostart) {
       windowManager.hide();
     } else {
       windowManager.show();

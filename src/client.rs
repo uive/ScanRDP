@@ -1635,6 +1635,10 @@ impl Client {
 
     /// ScanRDP: pin the peer's long-term key with TOFU, then run the *existing*
     /// NaCl handshake unchanged. No rendezvous server, no plaintext fallback.
+    ///
+    /// A key that differs from the pinned one is re-pinned, not refused: this
+    /// side has no trust entry for its user to revoke, and reaching the device
+    /// is the whole point of the connection.
     async fn secure_connection_tofu(
         peer_ip: &str,
         conn: &mut Stream,
@@ -1653,9 +1657,10 @@ impl Client {
         let pk = crate::direct_ip::verify_direct_identity(&di)?;
         // ScanRDP: control is one-way. The controller never asks its own user to
         // confirm the controlled side's fingerprint — the first contact pins the
-        // key silently and a changed key is still refused. Authorization is the
-        // controlled side's job (accept prompt + trust/revoke).
-        crate::direct_ip::tofu_pin(peer_ip, &pk)?;
+        // key silently, and a changed key is re-pinned and logged rather than
+        // refused. Authorization is the controlled side's job (accept prompt +
+        // trust/revoke), and a controller holds no trust entry of its own.
+        crate::direct_ip::tofu_pin_warn(peer_ip, &pk)?;
         // `identity_handshake` signs SignedId with the same long-term key pair,
         // so that public key doubles as the verification key. Passing it as the
         // "rs_pk" lets the stock secure_connection verify our self-signed IdPk

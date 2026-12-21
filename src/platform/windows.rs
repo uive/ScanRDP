@@ -695,12 +695,41 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     // Tell the system that the service is running now
     status_handle.set_service_status(next_status)?;
 
+    let result = supervise_sessions(true, false).await;
+
+    status_handle.set_service_status(ServiceStatus {
+        service_type: SERVICE_TYPE,
+        current_state: ServiceState::Stopped,
+        controls_accepted: ServiceControlAccept::empty(),
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: 0,
+        wait_hint: Duration::default(),
+        process_id: None,
+    })?;
+
+    result
+}
+
+/// Keep a `--server` process alive in whichever session is currently active.
+///
+/// `stop_on_close` is what separates the SCM service from the ScanRDP boot
+/// agent: the service exits when its server reports `Close`, the agent treats
+/// that as "this server went away" and lets the timeout branch below bring one
+/// back, because nothing else would restart it at the login screen.
+///
+/// `stop_when_record_gone` lets the agent notice that the user turned 无人值守
+/// off, so switching it off takes effect without waiting for a reboot.
+async fn supervise_sessions(stop_on_close: bool, stop_when_record_gone: bool) -> ResultType<()> {
     let mut session_id = unsafe { get_current_session(share_rdp()) };
     log::info!("session id {}", session_id);
     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await?;
     let mut stored_usid = None;
     loop {
+        if stop_when_record_gone && !is_unattended_enabled() {
+            log::info!("the unattended record is gone, stopping the agent");
+            break;
+        }
         let sids: Vec<_> = get_available_sessions(false)
             .iter()
             .map(|e| e.sid)
@@ -734,7 +763,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         match data {
                             ipc::Data::Close => {
                                 log::info!("close received");
-                                break;
+                                if stop_on_close {
+                                    break;
+                                }
                             }
                             ipc::Data::SAS => {
                                 send_sas();
@@ -801,16 +832,6 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
         send_close_async("").await.ok();
         unsafe { CloseHandle(h_process) };
     }
-
-    status_handle.set_service_status(ServiceStatus {
-        service_type: SERVICE_TYPE,
-        current_state: ServiceState::Stopped,
-        controls_accepted: ServiceControlAccept::empty(),
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: Duration::default(),
-        process_id: None,
-    })?;
 
     Ok(())
 }
@@ -1874,6 +1895,246 @@ pub fn run_after_install() -> ResultType<()> {
 
 pub fn run_before_uninstall() -> ResultType<()> {
     run_cmds(get_before_uninstall(true)?, true, "before_install")
+}
+
+// ScanRDP: 无人值守 starts at boot, not at logon.
+//
+// A HKCU Run entry only fires once a user has logged on, so a machine sitting
+// at the login screen cannot be reached at all - which is exactly the case
+// unattended access exists for. The switch therefore registers a scheduled
+// task that starts at boot as SYSTEM. That agent keeps a `--server` process
+// alive in whichever session is currently active (see `supervise_sessions`),
+// so the login screen itself can be captured and driven.
+//
+// The agent runs as SYSTEM, which would make it read the LocalService profile
+// instead of the user's configuration, so the enabling user records their
+// configuration directory in HKLM and the agent hands it to every process it
+// launches through `hbb_common::config::CONFIG_DIR_ENV`.
+//
+// The logon Run entry is still written, so the window and the tray icon come
+// back for the user once they do log in.
+//
+// Registering a SYSTEM task needs administrator rights, so the switch
+// re-launches this executable elevated and waits for it. HKLM is the state: it
+// is written only by that elevated run and can be read without elevation, so
+// reading the switch back never costs a prompt.
+//
+// The command must point at the executable that is actually running. For the
+// single-file package that is the self-extracted copy under %LOCALAPPDATA%, not
+// the file the user double-clicked, which may have been moved or deleted since.
+const AUTOSTART_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const UNATTENDED_TASK_NAME: &str = "ScanRDP Unattended";
+const UNATTENDED_REG_KEY: &str = r"SOFTWARE\ScanRDP";
+const UNATTENDED_REG_VALUE: &str = "UnattendedConfigDir";
+
+fn autostart_value_name() -> String {
+    crate::get_app_name()
+}
+
+/// The command line a logon should launch: this executable, hidden.
+///
+/// `--autostart` is consumed by `core_main` without landing in `args`, so the
+/// local server still starts, and Dart reads the same argument to keep the
+/// window hidden until the tray icon asks for it.
+fn autostart_command() -> ResultType<String> {
+    let exe = std::env::current_exe()?;
+    let exe = exe
+        .to_str()
+        .ok_or_else(|| anyhow!("Current executable path is not valid Unicode"))?;
+    Ok(format!("\"{exe}\" --autostart"))
+}
+
+/// The logon entry, so the window and the tray icon come back after a login.
+///
+/// This alone would only cover the logged-in case; the boot task above is what
+/// makes the machine reachable before that.
+fn set_logon_entry(enabled: bool) -> ResultType<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu.create_subkey(AUTOSTART_RUN_KEY)?;
+    let name = autostart_value_name();
+    if enabled {
+        key.set_value(&name, &autostart_command()?)?;
+    } else {
+        match key.delete_value(&name) {
+            Ok(()) => {}
+            // Already absent is the requested end state, not a failure.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Whether 无人值守 is on, read from the record the elevated helper writes.
+pub fn is_unattended_enabled() -> bool {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(UNATTENDED_REG_KEY)
+        .and_then(|key| key.get_value::<String, _>(UNATTENDED_REG_VALUE))
+        .is_ok()
+}
+
+fn run_schtasks(args: &[&str]) -> ResultType<bool> {
+    let out = std::process::Command::new("schtasks.exe")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !out.status.success() {
+        log::warn!(
+            "schtasks {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.status.success())
+}
+
+/// The body of the elevated helper behind `--unattended-task-enable` and
+/// `--unattended-task-disable`. Everything the switch changes lives here, so
+/// the unelevated UI process only has to launch this and wait.
+pub fn apply_unattended_task(enable: bool) -> ResultType<()> {
+    if !is_elevated(None).unwrap_or(false) {
+        bail!("registering the unattended task needs administrator rights");
+    }
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    if enable {
+        let exe = std::env::current_exe()?;
+        let exe = exe
+            .to_str()
+            .ok_or_else(|| anyhow!("Current executable path is not valid Unicode"))?;
+        let config_dir = hbb_common::config::Config::path("");
+        let config_dir = config_dir
+            .to_str()
+            .ok_or_else(|| anyhow!("Configuration path is not valid Unicode"))?
+            .to_owned();
+        let task_run = format!("\"{exe}\" --unattended-agent");
+        if !run_schtasks(&[
+            "/Create",
+            "/TN",
+            UNATTENDED_TASK_NAME,
+            "/TR",
+            &task_run,
+            "/SC",
+            "ONSTART",
+            "/RU",
+            "SYSTEM",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])? {
+            bail!("failed to register the scheduled task");
+        }
+        let (key, _) = hklm.create_subkey(UNATTENDED_REG_KEY)?;
+        key.set_value(UNATTENDED_REG_VALUE, &config_dir)?;
+        set_logon_entry(true)?;
+    } else {
+        // A task that is already gone is the requested end state.
+        let _ = run_schtasks(&["/Delete", "/TN", UNATTENDED_TASK_NAME, "/F"]);
+        if let Ok(key) = hklm.open_subkey_with_flags(UNATTENDED_REG_KEY, KEY_SET_VALUE) {
+            match key.delete_value(UNATTENDED_REG_VALUE) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        set_logon_entry(false)?;
+    }
+    Ok(())
+}
+
+/// Re-launch this executable with administrator rights and wait for it.
+///
+/// `ShellExecuteW` cannot be used here: it does not wait, and it reports a
+/// declined UAC prompt as a success code, so the caller could not tell whether
+/// the switch actually changed anything.
+fn run_elevated_wait(arg: &str) -> ResultType<u32> {
+    use winapi::um::shellapi::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use winapi::um::synchapi::WaitForSingleObject;
+
+    let exe = std::env::current_exe()?;
+    let exe = exe
+        .to_str()
+        .ok_or_else(|| anyhow!("Current executable path is not valid Unicode"))?;
+    let verb = wide_string("runas");
+    let file = wide_string(exe);
+    let params = wide_string(arg);
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_HIDE;
+    if unsafe { ShellExecuteExW(&mut info) } == FALSE {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_CANCELLED {
+            bail!("the administrator prompt was declined");
+        }
+        bail!(
+            "failed to request administrator rights: {}",
+            io::Error::from_raw_os_error(err as i32)
+        );
+    }
+    if info.hProcess.is_null() {
+        bail!("the elevated helper did not start");
+    }
+    unsafe {
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code: DWORD = 0;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        Ok(code)
+    }
+}
+
+/// The switch behind 无人值守.
+///
+/// Turning it on costs one administrator prompt, because a task that starts
+/// before logon has to be registered as SYSTEM. Nothing is written at launch:
+/// the switch is off until the user turns it on.
+pub fn set_unattended(enabled: bool) -> ResultType<()> {
+    if is_elevated(None).unwrap_or(false) {
+        return apply_unattended_task(enabled);
+    }
+    let arg = if enabled {
+        "--unattended-task-enable"
+    } else {
+        "--unattended-task-disable"
+    };
+    let code = run_elevated_wait(arg)?;
+    if code != 0 {
+        bail!("the elevated helper failed with exit code {code}");
+    }
+    if is_unattended_enabled() != enabled {
+        bail!("the unattended state did not change");
+    }
+    Ok(())
+}
+
+/// Point this process, and everything it launches, at the configuration the
+/// enabling user recorded instead of the LocalService profile.
+///
+/// Called before the log is initialised so the agent's own log lands in the
+/// same place as everything else.
+pub fn use_unattended_config_dir() -> ResultType<()> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let config_dir = hklm
+        .open_subkey(UNATTENDED_REG_KEY)
+        .and_then(|key| key.get_value::<String, _>(UNATTENDED_REG_VALUE))
+        .map_err(|err| anyhow!("the unattended agent has no configuration directory: {err}"))?;
+    std::env::set_var(hbb_common::config::CONFIG_DIR_ENV, config_dir);
+    Ok(())
+}
+
+/// The boot agent behind `--unattended-agent`, started by the scheduled task.
+///
+/// It has to run as SYSTEM: that is what lets it put a `--server` process into
+/// the console session while nobody is logged on.
+#[tokio::main(flavor = "current_thread")]
+pub async fn run_unattended_agent() -> ResultType<()> {
+    if !is_root() {
+        bail!("the unattended agent must run as SYSTEM");
+    }
+    supervise_sessions(false, true).await
 }
 
 fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
@@ -3578,11 +3839,9 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         .collect::<Vec<_>>();
     kill_process_by_pids(&app_exe_name, main_window_pids)?;
     let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"]);
-    let tray_sessions = tray_pids
-        .iter()
-        .map(|pid| get_session_id_of_process(pid.as_u32()))
-        .flatten()
-        .collect::<Vec<_>>();
+    // ScanRDP: only the kill above is kept. A leftover tray from before an
+    // upgrade must go, but nothing is restored: the main window owns the only
+    // tray icon now, and a `--tray` process would just exit.
     kill_process_by_pids(&app_exe_name, tray_pids)?;
     let is_service_running = is_self_service_running();
 
@@ -3716,35 +3975,8 @@ taskkill /F /IM {app_name}.exe{filter}
         b: true,
         f: Box::new(move || {
             let is_root = is_root();
-            if tray_sessions.is_empty() {
-                log::info!("No tray process found.");
-            } else {
-                log::info!(
-                    "Try to restore the tray process..., sessions: {:?}",
-                    &tray_sessions
-                );
-                // When not running as root, only spawn once since run_exe_direct
-                // doesn't target specific sessions.
-                let mut spawned_non_root_tray = false;
-                for s in tray_sessions.clone().into_iter() {
-                    if s != 0 {
-                        // We need to check if is_root here because if `update_me()` is called from
-                        // the main window running with administrator permission,
-                        // `run_exe_in_session()` will fail with error 1314 ("A required privilege is
-                        // not held by the client").
-                        //
-                        // This issue primarily affects the MSI-installed version running in Administrator
-                        // session during testing, but we check permissions here to be safe.
-                        if is_root {
-                            allow_err!(run_exe_in_session(&exe, vec!["--tray"], s, true));
-                        } else if !spawned_non_root_tray {
-                            // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, vec!["--tray"], false));
-                            spawned_non_root_tray = true;
-                        }
-                    }
-                }
-            }
+            // ScanRDP: no tray restore. The main window owns the only tray icon
+            // and is restored below.
             if main_window_sessions.is_empty() {
                 log::info!("No main window process found.");
             } else {
@@ -4157,9 +4389,8 @@ fn run_after_run_cmds(silent: bool) {
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .spawn());
     }
-    if Config::get_option("stop-service") != "Y" {
-        allow_err!(std::process::Command::new(&exe).arg("--tray").spawn());
-    }
+    // ScanRDP: no `--tray` spawn. The main window above owns the only tray
+    // icon, so a second one would be a duplicate.
     std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
