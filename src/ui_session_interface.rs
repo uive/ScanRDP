@@ -284,15 +284,16 @@ impl<T: InvokeUiSession> Session<T> {
         let platform = self.peer_platform();
 
         let supported_modes = get_supported_keyboard_modes(peer_version, &platform);
+        // ScanRDP: `KeyboardMode::iter()` yields Legacy first, so the upstream
+        // `.first()` always picked Legacy. Prefer Map: it forwards raw scan
+        // codes, so the peer's own keyboard layout and IME compose the text.
+        if supported_modes.contains(&KeyboardMode::Map) {
+            return KeyboardMode::Map.to_string();
+        }
         if let Some(mode) = supported_modes.first() {
             return mode.to_string();
-        } else {
-            if self.get_peer_version() >= get_version_number("1.2.0") {
-                return KeyboardMode::Map.to_string();
-            } else {
-                return KeyboardMode::Legacy.to_string();
-            }
         }
+        KeyboardMode::Legacy.to_string()
     }
 
     // Caution: This function must be called after peer info is received.

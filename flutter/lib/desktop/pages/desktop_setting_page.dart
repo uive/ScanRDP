@@ -664,21 +664,9 @@ class _GeneralState extends State<_General> {
       ));
     }
 
-    if (!bind.isDisableAccount()) {
-      children.add(_OptionCheckBox(
-        context,
-        'note-at-conn-end-tip',
-        kOptionAllowAskForNoteAtEndOfConnection,
-        isServer: false,
-        optSetter: (key, value) async {
-          if (value && !gFFI.userModel.isLogin) {
-            final res = await loginDialog();
-            if (res != true) return;
-          }
-          await mainSetLocalBoolOption(key, value);
-        },
-      ));
-    }
+    // ScanRDP: the upstream "ask for a note when the connection ends" option is
+    // removed together with the toolbar entry. It only ever did anything with
+    // a self-hosted audit server, which ScanRDP does not have.
     children.add(_OptionCheckBox(
       context,
       'Show monitor switch button on the main toolbar',

@@ -132,6 +132,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Lock after session end", "会话结束后锁定远程电脑"),
         ("Insert Ctrl + Alt + Del", "插入 Ctrl + Alt + Del"),
         ("Insert Lock", "锁定远程电脑"),
+        ("Send Shortcuts", "发送快捷键"),
         ("Refresh", "刷新画面"),
         ("ID does not exist", "ID 不存在"),
         ("Failed to connect to rendezvous server", "连接注册服务器失败"),

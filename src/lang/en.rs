@@ -31,6 +31,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Custom Image Quality", "Custom image quality"),
         ("Adjust Window", "Adjust window"),
         ("Insert Lock", "Insert lock"),
+        ("Send Shortcuts", "Send shortcuts"),
         ("Set Password", "Set password"),
         ("OS Password", "OS password"),
         ("install_tip", "Due to UAC, RustDesk can not work properly as the remote side in some cases. To avoid UAC, please click the button below to install RustDesk to the system."),

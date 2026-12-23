@@ -2065,22 +2065,23 @@ pub fn make_privacy_mode_msg(
     make_privacy_mode_msg_with_details(state, "".to_owned(), impl_key)
 }
 
+// ScanRDP: the upstream gate only allowed Map/Translate/Auto when the peer
+// reported a version >= 1.2.0. ScanRDP's own version (0.1.x) is numerically
+// far below that, so every connection was pinned to Legacy, which injects
+// characters with KEYEVENTF_UNICODE on the peer and therefore bypasses the
+// peer's IME - pinyin never showed a candidate window. ScanRDP only ever talks
+// to itself, so the version gate does not apply. The Android exception is kept
+// because it is about the peer's input stack, not about versions.
 pub fn is_keyboard_mode_supported(
     keyboard_mode: &KeyboardMode,
-    version_number: i64,
+    _version_number: i64,
     peer_platform: &str,
 ) -> bool {
     match keyboard_mode {
         KeyboardMode::Legacy => true,
-        KeyboardMode::Map => {
-            if peer_platform.to_lowercase() == crate::PLATFORM_ANDROID.to_lowercase() {
-                false
-            } else {
-                version_number >= hbb_common::get_version_number("1.2.0")
-            }
-        }
-        KeyboardMode::Translate => version_number >= hbb_common::get_version_number("1.2.0"),
-        KeyboardMode::Auto => version_number >= hbb_common::get_version_number("1.2.0"),
+        KeyboardMode::Map => peer_platform.to_lowercase() != crate::PLATFORM_ANDROID.to_lowercase(),
+        KeyboardMode::Translate => true,
+        KeyboardMode::Auto => true,
     }
 }
 

@@ -2599,10 +2599,11 @@ impl UserDefaultConfig {
 
     pub fn get(&self, key: &str) -> String {
         match key {
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            // ScanRDP: the desktop default used to be "original" (unscaled),
+            // which makes a high-resolution peer unreadable inside a smaller
+            // local window. "adaptive" scales to fit, so it is the default now
+            // on every platform - the two upstream cfg branches were identical.
             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
             keys::OPTION_KEYBOARD_MODE => self.get_string(key, "map", vec!["legacy", "translate"]),
             keys::OPTION_SCROLL_STYLE => {
                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])

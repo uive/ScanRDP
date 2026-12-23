@@ -3769,23 +3769,47 @@ impl LoginConfigHandler {
                 crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, evt);
             }
         }
-        if config.keyboard_mode.is_empty() {
-            if is_keyboard_mode_supported(
-                &KeyboardMode::Map,
-                get_version_number(&pi.version),
-                &pi.platform,
-            ) {
+        // ScanRDP: the upstream logic persisted "legacy" into peers/<id>.toml
+        // whenever Map was not supported, so simply lifting the version gate
+        // would leave existing peers stuck on Legacy. Legacy injects characters
+        // with KEYEVENTF_UNICODE on the peer, which bypasses the peer's IME.
+        // ScanRDP has no settings page, so a stored "legacy" can only have come
+        // from that gate - migrate it back to "map" when the peer supports Map.
+        let keyboard_modes =
+            crate::get_supported_keyboard_modes(get_version_number(&pi.version), &pi.platform);
+        let map_supported = is_keyboard_mode_supported(
+            &KeyboardMode::Map,
+            get_version_number(&pi.version),
+            &pi.platform,
+        );
+        let current_mode = KeyboardMode::from_str(&config.keyboard_mode).ok();
+        match current_mode {
+            None => {
+                config.keyboard_mode = if map_supported {
+                    KeyboardMode::Map.to_string()
+                } else {
+                    KeyboardMode::Legacy.to_string()
+                };
+            }
+            Some(KeyboardMode::Legacy) if map_supported => {
                 config.keyboard_mode = KeyboardMode::Map.to_string();
-            } else {
-                config.keyboard_mode = KeyboardMode::Legacy.to_string();
             }
-        } else {
-            let keyboard_modes =
-                crate::get_supported_keyboard_modes(get_version_number(&pi.version), &pi.platform);
-            let current_mode = &KeyboardMode::from_str(&config.keyboard_mode).unwrap_or_default();
-            if !keyboard_modes.contains(current_mode) {
-                config.keyboard_mode = KeyboardMode::Legacy.to_string();
+            Some(mode) => {
+                if !keyboard_modes.contains(&mode) {
+                    config.keyboard_mode = if map_supported {
+                        KeyboardMode::Map.to_string()
+                    } else {
+                        KeyboardMode::Legacy.to_string()
+                    };
+                }
             }
+        }
+        // ScanRDP: "original" (unscaled) used to be the desktop default, which
+        // leaves a high-resolution peer unreadable inside a smaller local
+        // window. Stored "original" values are migrated to "adaptive".
+        // "custom" is left alone - it carries a scale the user picked.
+        if config.view_style == "original" {
+            config.view_style = "adaptive".to_string();
         }
         // no matter if change, for update file time
         self.save_config(config);

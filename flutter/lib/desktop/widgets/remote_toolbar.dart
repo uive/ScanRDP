@@ -1351,6 +1351,19 @@ class _ControlMenu extends StatelessWidget {
                           ),
                         ],
                       );
+                // ScanRDP: entries carrying nested items render as a submenu.
+                if (e.submenu != null) {
+                  return SubmenuButton(
+                    menuChildren: e.submenu!
+                        .map((s) => MenuButton(
+                            child: s.child,
+                            onPressed: s.onPressed,
+                            ffi: ffi,
+                            trailingIcon: s.trailingIcon))
+                        .toList(),
+                    child: child,
+                  );
+                }
                 return MenuButton(
                     child: child,
                     onPressed: e.onPressed,

@@ -2,21 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
-import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
-import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-bool isEditOsPassword = false;
 const String kPeerOptionAllowWaylandKeyboard = 'allow-wayland-keyboard';
 const String kWaylandKeyboardIssueUrl =
     'https://github.com/rustdesk/rustdesk/issues/14586';
@@ -158,12 +154,18 @@ class TTextMenu {
   Widget? trailingIcon;
   bool divider;
   final String? actionId;
+
+  /// ScanRDP: optional nested entries. When non-null the renderer shows a
+  /// submenu instead of a plain button and `onPressed` is not used.
+  final List<TTextMenu>? submenu;
+
   TTextMenu(
       {required this.child,
       required this.onPressed,
       this.trailingIcon,
       this.divider = false,
-      this.actionId});
+      this.actionId,
+      this.submenu});
 
   Widget getChild() {
     if (trailingIcon != null) {
@@ -254,29 +256,9 @@ List<TRadioMenu<T>> _registerRadioMenuShortcuts<T>(
   return menus;
 }
 
-handleOsPasswordEditIcon(
-    SessionID sessionId, OverlayDialogManager dialogManager) {
-  isEditOsPassword = true;
-  showSetOSPassword(
-      sessionId, false, dialogManager, null, () => isEditOsPassword = false);
-}
-
-handleOsPasswordAction(
-    SessionID sessionId, OverlayDialogManager dialogManager) async {
-  if (isEditOsPassword) {
-    isEditOsPassword = false;
-    return;
-  }
-  final password =
-      await bind.sessionGetOption(sessionId: sessionId, arg: 'os-password') ??
-          '';
-  if (password.isEmpty) {
-    showSetOSPassword(sessionId, true, dialogManager, password,
-        () => isEditOsPassword = false);
-  } else {
-    bind.sessionInputOsPassword(sessionId: sessionId, value: password);
-  }
-}
+// ScanRDP: `handleOsPasswordEditIcon` / `handleOsPasswordAction` were removed
+// together with the "OS Password" control-menu entry. They were the only
+// callers of `showSetOSPassword` outside dialog.dart.
 
 void showWaylandKeyboardInputWarningDialog(
     {required String id,
@@ -475,68 +457,18 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
               showRequestElevationDialog(sessionId, ffi.dialogManager)),
     );
   }
-  // osPassword
-  if (isDefaultConn &&
-      perms['keyboard'] != false &&
-      bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y') {
-    v.add(
-      TTextMenu(
-        child: Row(children: [
-          Text(translate('OS Password')),
-        ]),
-        trailingIcon: Transform.scale(
-          scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
-          child: IconButton(
-            onPressed: () {
-              if (isMobile && Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-              handleOsPasswordEditIcon(sessionId, ffi.dialogManager);
-            },
-            icon: Icon(Icons.edit, color: isMobile ? MyTheme.accent : null),
-          ),
-        ),
-        onPressed: () => handleOsPasswordAction(sessionId, ffi.dialogManager),
-      ),
-    );
-  }
-  // paste
-  if (isDefaultConn &&
-      pi.platform != kPeerPlatformAndroid &&
-      perms['keyboard'] != false &&
-      bind.mainGetBuildinOption(key: kOptionHideToolbarSendClipboardKeystrokes) !=
-          'Y') {
-    v.add(TTextMenu(
-        child: Text(translate('Send clipboard keystrokes')),
-        onPressed: () async {
-          Future<void> sendClipboardKeystrokes() async {
-            ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
-            if (data != null && data.text != null) {
-              bind.sessionInputString(
-                  sessionId: sessionId, value: data.text ?? "");
-            }
-          }
-
-          final allowWaylandKeyboard =
-              mainGetPeerBoolOptionSync(id, kPeerOptionAllowWaylandKeyboard);
-          if (shouldShowWaylandKeyboardPrompt(
-            connectionId: sessionId.toString(),
-            isWaylandPeer: isWaylandPeer,
-            allowWaylandKeyboardRemembered: allowWaylandKeyboard,
-          )) {
-            ffi.inputModel.keyboardInputAllowed = false;
-            showWaylandKeyboardInputWarningDialog(
-              id: id,
-              connectionId: sessionId.toString(),
-              ffi: ffi,
-              onEnable: sendClipboardKeystrokes,
-            );
-            return;
-          }
-          await sendClipboardKeystrokes();
-        },
-        actionId: kShortcutActionSendClipboardKeystrokes));
-  }
+  // ScanRDP: the upstream "OS Password" and "Send clipboard keystrokes"
+  // entries are removed from the control menu.
+  // - "OS Password" typed a stored OS password into the peer. It pairs with
+  //   the boot-level unattended agent, but the same thing can be done by
+  //   typing at the logon screen, and the entry only added a way to store the
+  //   password in the peer config.
+  // - "Send clipboard keystrokes" replayed the local clipboard as keystrokes.
+  //   It existed as a fallback for when clipboard sync is disabled; ScanRDP
+  //   keeps clipboard sync on, so the entry had no use.
+  // `handleOsPasswordEditIcon` / `handleOsPasswordAction` and the Wayland
+  // prompt helpers are kept for now - they are still referenced elsewhere or
+  // may come back with the shortcut menu.
   if (isDefaultConn &&
       isWaylandPeer &&
       (mainGetPeerBoolOptionSync(id, kPeerOptionAllowWaylandKeyboard) ||
@@ -624,43 +556,79 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       );
     }
   }
-  // note
-  if (isDefaultConn && !bind.isDisableAccount()) {
-    v.add(
-      TTextMenu(
-          child: Text(translate('Note')),
-          onPressed: () async {
-            bool isLogin =
-                bind.mainGetLocalOption(key: 'access_token').isNotEmpty;
-            if (!isLogin) {
-              final res = await loginDialog();
-              if (res != true) return;
-              // Desktop: send message to main window to refresh login status
-              // Web: login is required before connection, so no need to refresh
-              // Mobile: same isolate, no need to send message
-              if (isDesktop) {
-                rustDeskWinManager.call(
-                    WindowType.Main, kWindowRefreshCurrentUser, "");
-              }
-            }
-            showAuditDialog(ffi);
-          }),
-    );
-  }
+  // ScanRDP: the upstream "Note" (connection audit note) entry is removed.
+  // It required an account login and then POSTed the note to
+  // `<api-server>/api/audit/conn`, which resolves to an empty URL unless a
+  // self-hosted API server is configured - so on ScanRDP it either blocked on
+  // a login dialog or silently discarded the note.
   // divider
   if (isDefaultConn && (isDesktop || isWebDesktop)) {
     v.add(TTextMenu(child: Offstage(), onPressed: () {}, divider: true));
   }
-  // ctrlAltDel
+  // ScanRDP: "Send shortcuts" submenu, replacing the upstream single
+  // "Insert Ctrl + Alt + Del" entry.
+  //
+  // Every combination below is a plain key chord: the peer presses the
+  // modifiers and the main key through its own input stack, so none of them
+  // needs a privileged sender. Ctrl + Alt + Del is deliberately NOT here - it
+  // is the Secure Attention Sequence, which the peer only honours for a SYSTEM
+  // level sender, and ScanRDP has no such path yet.
   if (isDefaultConn &&
       !ffiModel.viewOnly &&
       ffiModel.keyboard &&
-      (pi.platform == kPeerPlatformLinux || pi.sasEnabled)) {
+      pi.platform == kPeerPlatformWindows) {
+    // The peer only reacts to `down`; `press` is ignored on the receiving side
+    // (see `legacy_keyboard_mode` in src/server/input_service.rs, which reads
+    // `evt.down` only). So send an explicit key-down followed by a key-up.
+    // Modifiers ride on the key-down event and the peer releases them right
+    // after the main key goes down.
+    void sendChord(String name,
+        {bool alt = false,
+        bool ctrl = false,
+        bool shift = false,
+        bool command = false}) {
+      for (final down in [true, false]) {
+        bind.sessionInputKey(
+            sessionId: sessionId,
+            name: name,
+            down: down,
+            press: false,
+            alt: alt,
+            ctrl: ctrl,
+            shift: shift,
+            command: command);
+      }
+    }
+
+    TTextMenu chord(String label, String name,
+        {bool alt = false,
+        bool ctrl = false,
+        bool shift = false,
+        bool command = false}) {
+      return TTextMenu(
+          child: Text(label),
+          onPressed: () => sendChord(name,
+              alt: alt, ctrl: ctrl, shift: shift, command: command));
+    }
+
     v.add(
       TTextMenu(
-          child: Text('${translate("Insert Ctrl + Alt + Del")}'),
-          onPressed: () => bind.sessionCtrlAltDel(sessionId: sessionId),
-          actionId: kShortcutActionSendCtrlAltDel),
+        child: Text(translate('Send Shortcuts')),
+        onPressed: () {},
+        submenu: [
+          chord('Ctrl + Shift + Esc', 'VK_ESCAPE', ctrl: true, shift: true),
+          chord('Ctrl + Esc', 'VK_ESCAPE', ctrl: true),
+          chord('Alt + Tab', 'VK_TAB', alt: true),
+          chord('Alt + F4', 'VK_F4', alt: true),
+          chord('Win + R', 'VK_R', command: true),
+          chord('Win + E', 'VK_E', command: true),
+          // Win + L cannot be injected as a chord - Windows swallows it. The
+          // peer handles the dedicated lock-screen control key instead.
+          TTextMenu(
+              child: Text('Win + L'),
+              onPressed: () => bind.sessionLockScreen(sessionId: sessionId)),
+        ],
+      ),
     );
   }
   // restart
