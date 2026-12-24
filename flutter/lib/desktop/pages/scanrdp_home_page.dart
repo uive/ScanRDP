@@ -86,6 +86,8 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
   // with nobody at the keyboard. Backed by the registry Run entry.
   bool _unattended = false;
   bool _unattendedBusy = false;
+  bool _sasInstalled = false;
+  bool _sasBusy = false;
   bool _editingWhitelist = false;
   bool _whitelistInvalid = false;
   // null: never checked, true: rule exists in the OS, false: it does not.
@@ -118,6 +120,7 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     _reloadWhitelist();
     _reloadAcceptIncoming();
     _reloadUnattended();
+    _reloadSasService();
     _reloadFirewallState();
     _reloadTrustedPeers();
     // The version a peer's probe token is compared against comes from the same
@@ -1033,6 +1036,58 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
     );
   }
 
+  // The SAS helper lets a controller send Ctrl + Alt + Del here. Windows only
+  // accepts that from an SCM-registered service, so this small helper is
+  // installed separately while the application itself stays portable.
+  void _reloadSasService() {
+    final installed = bind.mainSasServiceStatus();
+    if (mounted) setState(() => _sasInstalled = installed);
+  }
+
+  Future<void> _changeSasService(bool install) async {
+    if (_sasBusy) return;
+    setState(() {
+      _sasBusy = true;
+    });
+    // The Rust side only queues the work: the UAC prompt and the service
+    // registration take seconds and would freeze this isolate if awaited
+    // synchronously. Poll until the background task reports it is done.
+    final startError =
+        install ? bind.mainInstallSasService() : bind.mainUninstallSasService();
+    if (startError.isNotEmpty) {
+      if (!mounted) return;
+      setState(() => _sasBusy = false);
+      _toast('操作失败：$startError');
+      return;
+    }
+    while (bind.mainSasServiceBusy()) {
+      await Future.delayed(const Duration(milliseconds: 150));
+      if (!mounted) return;
+    }
+    final error = bind.mainSasServiceTaskError();
+    if (error.isNotEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _sasBusy = false;
+        _sasInstalled = bind.mainSasServiceStatus();
+      });
+      _toast('操作失败：$error');
+      return;
+    }
+    // The task is done, but SCM may not reflect the new state for a moment
+    // yet. Wait for it so the badge and the toast never disagree.
+    for (var i = 0; i < 20; i++) {
+      if (bind.mainSasServiceStatus() == install) break;
+      await Future.delayed(const Duration(milliseconds: 150));
+      if (!mounted) return;
+    }
+    setState(() {
+      _sasBusy = false;
+      _sasInstalled = bind.mainSasServiceStatus();
+    });
+    _toast(install ? '增强服务已安装' : '增强服务已卸载');
+  }
+
   /// Controlled side: every controller this machine has accepted, each with a
   /// revoke action. Without this card a controller stays trusted forever.
   Widget _buildTrustedCard() {
@@ -1415,6 +1470,35 @@ class _ScanRdpHomePageState extends State<ScanRdpHomePage> {
                   padding: EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                   child: Text('检测',
                       style: TextStyle(fontSize: 10.5, color: _kBlue)),
+                ),
+              ),
+        const SizedBox(width: 18),
+        // The Ctrl + Alt + Del helper service, same inline treatment as the
+        // firewall row above: an icon, a short status, and a one-click action.
+        Icon(
+            _sasInstalled ? Icons.extension : Icons.extension_outlined,
+            size: 12,
+            color: _sasInstalled
+                ? const Color(0xFF2EAF6B)
+                : const Color(0xFFB26A00)),
+        const SizedBox(width: 5),
+        Text(_sasInstalled ? '增强服务已安装' : '增强服务未安装',
+            style: const TextStyle(fontSize: 10.5, color: _kMuted)),
+        const SizedBox(width: 6),
+        _sasBusy
+            ? const SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(strokeWidth: 1.5))
+            : InkWell(
+                onTap: () => _changeSasService(!_sasInstalled),
+                borderRadius: BorderRadius.circular(4),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                  child: Text(_sasInstalled ? '卸载' : '安装',
+                      style: const TextStyle(
+                          fontSize: 10.5, color: _kBlue)),
                 ),
               ),
         const Spacer(),

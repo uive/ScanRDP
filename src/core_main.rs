@@ -75,6 +75,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     // reach `args`, where an unknown value would skip the local server.
     let mut _is_unattended_agent = false;
     let mut _unattended_task: Option<bool> = None;
+    let mut _sas_service_task: Option<bool> = None;
     let mut arg_exe = Default::default();
     for arg in std::env::args() {
         if i == 0 {
@@ -118,6 +119,8 @@ pub fn core_main() -> Option<CoreMainAction> {
                 _unattended_task = Some(true);
             } else if arg == "--unattended-task-disable" {
                 _unattended_task = Some(false);
+            } else if arg == "--sas-service-install" || arg == "--sas-service-uninstall" {
+                _sas_service_task = Some(arg == "--sas-service-install");
             } else {
                 args.push(arg);
             }
@@ -229,6 +232,26 @@ pub fn core_main() -> Option<CoreMainAction> {
             Ok(()) => 0,
             Err(err) => {
                 log::error!("unattended task failed: {err:#}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+
+    // ScanRDP: the elevated helper behind the SAS service buttons. It copies
+    // the helper binary, registers or removes the service, and exits; the UI
+    // only waits for it.
+    #[cfg(windows)]
+    if let Some(install) = _sas_service_task {
+        let result = if install {
+            crate::sas_service::install_sas_service()
+        } else {
+            crate::sas_service::uninstall_sas_service()
+        };
+        let code = match result {
+            Ok(()) => 0,
+            Err(err) => {
+                log::error!("SAS service task failed: {err:#}");
                 1
             }
         };

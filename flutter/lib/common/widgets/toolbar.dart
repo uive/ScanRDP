@@ -260,6 +260,16 @@ List<TRadioMenu<T>> _registerRadioMenuShortcuts<T>(
 // together with the "OS Password" control-menu entry. They were the only
 // callers of `showSetOSPassword` outside dialog.dart.
 
+/// ScanRDP: send the Secure Attention Sequence.
+///
+/// The peer performs the send through its SAS helper service. Whether that
+/// service is installed is a property of the peer, which the controller cannot
+/// query before sending, so this simply forwards the request; a peer without
+/// the service logs the failure on its own side.
+void sendCtrlAltDel(String id, FFI ffi) {
+  bind.sessionCtrlAltDel(sessionId: ffi.sessionId);
+}
+
 void showWaylandKeyboardInputWarningDialog(
     {required String id,
     required String connectionId,
@@ -570,9 +580,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   //
   // Every combination below is a plain key chord: the peer presses the
   // modifiers and the main key through its own input stack, so none of them
-  // needs a privileged sender. Ctrl + Alt + Del is deliberately NOT here - it
-  // is the Secure Attention Sequence, which the peer only honours for a SYSTEM
-  // level sender, and ScanRDP has no such path yet.
+  // needs a privileged sender. Ctrl + Alt + Del is the Secure Attention
+  // Sequence: the peer can only honour it through an SCM-registered service, so
+  // the entry asks the user to install the helper service when it is missing.
   if (isDefaultConn &&
       !ffiModel.viewOnly &&
       ffiModel.keyboard &&
@@ -616,6 +626,10 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         child: Text(translate('Send Shortcuts')),
         onPressed: () {},
         submenu: [
+          TTextMenu(
+              child: Text('Ctrl + Alt + Del'),
+              onPressed: () => sendCtrlAltDel(id, ffi),
+              actionId: kShortcutActionSendCtrlAltDel),
           chord('Ctrl + Shift + Esc', 'VK_ESCAPE', ctrl: true, shift: true),
           chord('Ctrl + Esc', 'VK_ESCAPE', ctrl: true),
           chord('Alt + Tab', 'VK_TAB', alt: true),

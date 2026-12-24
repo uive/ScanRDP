@@ -2323,6 +2323,56 @@ pub fn main_get_data_dir_ios(app_dir: String) -> SyncReturn<String> {
     SyncReturn(data_dir.to_string_lossy().to_string())
 }
 
+/// Queue installation of the standalone SAS helper service.
+///
+/// Returns immediately; the work (UAC prompt, service registration) runs on a
+/// background thread because it can take many seconds and must not freeze the
+/// UI. Poll `main_sas_service_busy` and read `main_sas_service_task_error`.
+/// An empty string means the task was started.
+pub fn main_install_sas_service() -> SyncReturn<String> {
+    SyncReturn(match crate::sas_service::start_sas_service_task(true) {
+        Ok(()) => "".to_owned(),
+        Err(err) => format!("{err}"),
+    })
+}
+
+/// Queue removal of the helper service and its directory.
+///
+/// Same contract as `main_install_sas_service`.
+pub fn main_uninstall_sas_service() -> SyncReturn<String> {
+    SyncReturn(match crate::sas_service::start_sas_service_task(false) {
+        Ok(()) => "".to_owned(),
+        Err(err) => format!("{err}"),
+    })
+}
+
+/// Whether a background install/uninstall is still running.
+pub fn main_sas_service_busy() -> SyncReturn<bool> {
+    SyncReturn(crate::sas_service::sas_service_task_busy())
+}
+
+/// Error of the last finished task; empty when it succeeded.
+pub fn main_sas_service_task_error() -> SyncReturn<String> {
+    SyncReturn(crate::sas_service::sas_service_task_error())
+}
+
+/// Whether the helper service is installed.
+///
+/// "Installed" is the executable being in place *and* SCM knowing the service.
+/// Whether it is currently running is deliberately not part of this: right
+/// after an install the service is still starting up, so requiring RUNNING
+/// would report "not installed" for a while and make the UI contradict the
+/// success message.
+pub fn main_sas_service_status() -> SyncReturn<bool> {
+    #[cfg(windows)]
+    {
+        let (installed, _running) = crate::sas_service::sas_service_status();
+        return SyncReturn(installed);
+    }
+    #[cfg(not(windows))]
+    SyncReturn(false)
+}
+
 pub fn main_stop_service() {
     #[cfg(target_os = "android")]
     {

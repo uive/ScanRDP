@@ -43,6 +43,8 @@ pub mod flutter;
 pub mod flutter_ffi;
 pub mod direct_ip;
 pub mod direct_ip_probe;
+#[cfg(windows)]
+pub mod sas_service;
 use common::*;
 mod auth_2fa;
 mod trusted_devices;

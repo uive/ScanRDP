@@ -2046,7 +2046,7 @@ pub fn apply_unattended_task(enable: bool) -> ResultType<()> {
 /// `ShellExecuteW` cannot be used here: it does not wait, and it reports a
 /// declined UAC prompt as a success code, so the caller could not tell whether
 /// the switch actually changed anything.
-fn run_elevated_wait(arg: &str) -> ResultType<u32> {
+pub fn run_elevated_wait(arg: &str) -> ResultType<u32> {
     use winapi::um::shellapi::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use winapi::um::synchapi::WaitForSingleObject;
 

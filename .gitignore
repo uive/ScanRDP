@@ -1,5 +1,7 @@
 /build
 /target
+# libs/sas-service is outside the workspace, so it has its own target directory
+libs/sas-service/target
 .vscode
 .idea
 .DS_Store

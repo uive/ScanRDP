@@ -2547,6 +2547,13 @@ async fn lock_screen_2() {
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
 async fn send_sas() -> ResultType<()> {
+    // The standalone helper service is an SCM-registered service, which is the
+    // identity `SendSAS` accepts. It works without unattended access being on.
+    match crate::sas_service::request_sas() {
+        Ok(()) => return Ok(()),
+        Err(err) => log::info!("SAS helper service unavailable: {err}"),
+    }
+    // Fall back to the unattended agent / SCM service channel.
     if crate::platform::is_physical_console_session().unwrap_or(true) {
         let mut stream = crate::ipc::connect(1000, crate::POSTFIX_SERVICE).await?;
         timeout(1000, stream.send(&crate::ipc::Data::SAS)).await??;
